@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -154,9 +154,25 @@ describe("resume.json account id on disk", () => {
   });
 });
 
+/** Body of a top-level `onX: (track...) => { ... },` callback in src/index.ts. */
+function indexCallbackBody(name: "onStart" | "onError"): string {
+  const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  const start = source.indexOf(`  ${name}: (track`);
+  expect(start).toBeGreaterThan(-1);
+  const end = source.indexOf("\n  },\n", start);
+  return source.slice(start, end);
+}
+
 describe("automatic resume is silent", () => {
   it("marks the current and queued tracks silent so nothing is posted", () => {
     const tracks = resumedTracks(state(10));
     expect(tracks.every((track) => track.silent === true && track.announce === false)).toBe(true);
+  });
+
+  it("only skips \"Now playing\" for silent tracks; their failures are still posted", () => {
+    expect(indexCallbackBody("onStart")).toContain("if (track.silent) return;");
+    const onError = indexCallbackBody("onError");
+    expect(onError).not.toContain("silent");
+    expect(onError).toContain("`Couldn't play ${trackLabel(track)}. ${publicError(error, secrets)}`");
   });
 });

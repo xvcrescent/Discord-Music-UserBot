@@ -317,10 +317,6 @@ const player = new Player({
     void notify(track.replyChannelId, `Now playing ${trackLabel(track)}.`);
   },
   onError: (track, error) => {
-    if (track.silent) {
-      console.error(`[resume] restored track failed; not posting: ${publicError(error, secrets)}`);
-      return;
-    }
     void notify(track.replyChannelId, `Couldn't play ${trackLabel(track)}. ${publicError(error, secrets)}`);
   },
   onLeave: (presence) => {
