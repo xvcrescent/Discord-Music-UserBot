@@ -1,0 +1,94 @@
+import type { ControlName } from "../types.js";
+
+const CONTROLS: Record<string, ControlName> = {
+  skip: "skip",
+  next: "skip",
+  "skip all": "stop",
+  stop: "stop",
+  leave: "leave",
+  disconnect: "leave",
+  dc: "leave",
+  queue: "queue",
+  q: "queue",
+  pause: "pause",
+  resume: "resume",
+  unpause: "resume",
+};
+
+export type ParsedCommand =
+  | { kind: "empty" }
+  | { kind: "help" }
+  | { kind: "bare-play" }
+  | { kind: "join" }
+  | { kind: "control"; name: ControlName; positions?: number[] }
+  | { kind: "audio"; band: AudioBand; adjustment: AudioAdjustment }
+  | { kind: "request"; query: string; explicitPlay: boolean };
+
+export type AudioBand = "bass" | "treble" | "volume" | "eq";
+
+export type AudioAdjustment =
+  | { mode: "show" }
+  | { mode: "set"; value: number }
+  | { mode: "delta"; value: number };
+
+/**
+ * Controls are the whole message (optional leading ! or .).
+ * Anything else is a song request. "play <text>" strips the verb.
+ * "skip the current song" is a request, not a skip — only an exact command skips.
+ */
+export function parseDmCommand(raw: string): ParsedCommand {
+  const text = raw.trim();
+  if (!text) return { kind: "empty" };
+  const stripped = text.replace(/^[!.]\s*/, "");
+  const normalized = stripped.toLowerCase();
+  if (normalized === "help" || normalized === "commands") return { kind: "help" };
+  if (normalized === "join" || normalized === "rejoin") return { kind: "join" };
+  const control = CONTROLS[normalized];
+  if (control) return { kind: "control", name: control };
+  const remove = stripped.match(/^(?:remove|rm|delete)\b([\s\S]*)$/i);
+  if (remove) {
+    const rest = (remove[1] ?? "").trim();
+    if (!rest) return { kind: "control", name: "remove", positions: [] };
+    if (/^[\d\s,]+$/.test(rest)) {
+      const positions = rest
+        .split(/[\s,]+/)
+        .filter(Boolean)
+        .map((part) => Number(part));
+      return { kind: "control", name: "remove", positions };
+    }
+  }
+  const audio = parseAudioCommand(stripped);
+  if (audio) return audio;
+  const play = stripped.match(/^play\b\s*([\s\S]*)$/i);
+  if (play) {
+    const query = play[1]?.trim() ?? "";
+    if (!query) return { kind: "bare-play" };
+    return { kind: "request", query, explicitPlay: true };
+  }
+  return { kind: "request", query: stripped, explicitPlay: false };
+}
+
+function parseAudioCommand(stripped: string): ParsedCommand | null {
+  const match = stripped.match(/^(bass|treble|volume|vol|eq|equalizer)\b([\s\S]*)$/i);
+  if (!match) return null;
+  const word = (match[1] ?? "").toLowerCase();
+  const rest = (match[2] ?? "").trim().toLowerCase();
+  const band: AudioBand = word === "vol" ? "volume" : word === "equalizer" ? "eq" : (word as AudioBand);
+  if (!rest) return { kind: "audio", band, adjustment: { mode: "show" } };
+  if (band === "eq") return null;
+  if (rest === "up" || rest === "down") {
+    const step = band === "volume" ? 10 : 1;
+    return { kind: "audio", band, adjustment: { mode: "delta", value: rest === "up" ? step : -step } };
+  }
+  const relative = rest.match(/^([+-])\s*(\d+(?:\.\d+)?)%?$/);
+  if (relative) {
+    const magnitude = Number(relative[2]);
+    const value = relative[1] === "-" ? -magnitude : magnitude;
+    return { kind: "audio", band, adjustment: { mode: "delta", value } };
+  }
+  const absolute = rest.match(/^=?\s*([+-]?\d+(?:\.\d+)?)%?$/);
+  if (absolute) {
+    return { kind: "audio", band, adjustment: { mode: "set", value: Number(absolute[1]) } };
+  }
+  return null;
+}

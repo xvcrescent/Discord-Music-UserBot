@@ -1,0 +1,35 @@
+# Secrets and per-machine settings. Never commit these.
+.env
+.env.*
+!.env.example
+/data/
+.discord-token
+*.token
+*token*.txt
+*token*.json
+youtube-cookies.txt
+cookies.txt
+cookies*.txt
+*cookies*.txt
+spotify-user.json
+resume.json
+now-playing.json
+
+# Downloaded tools, installed packages, build output
+/tools/
+node_modules/
+node_modules.bak-*/
+dist/
+coverage/
+tmp/
+
+# Logs, backups, and the updater's marker
+bot.log*
+*.log
+*.bak-*
+*.bak
+.version-installed
+
+# OS junk
+.DS_Store
+Thumbs.db

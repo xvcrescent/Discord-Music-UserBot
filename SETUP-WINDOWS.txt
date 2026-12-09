@@ -1,0 +1,91 @@
+Discord Self Music Bot - Windows setup
+======================================
+
+IMPORTANT: Stop the copy running on the cloud computer before you start this
+one. The same Discord account in two places at once will fight over the voice
+connection, and music will cut out or jump around.
+
+First time, or on a new machine:
+  Double-click setup.bat
+
+That is the only setup step. setup.bat looks for Node.js 22+, ffmpeg,
+ffprobe, yt-dlp, npm packages, .env, and your Discord token. If something is
+missing, it asks (Y/N) and downloads a portable copy into the tools folder
+inside this directory. No admin prompt, and nothing is installed system-wide.
+
+If this folder already has a token and a .env, setup can reuse them. If the
+token file is empty, setup will ask you to paste a token (it is not shown
+on screen) and will save it to:
+
+  data\.discord-token
+
+Treat that token like a password. Do not email or upload this folder.
+
+After setup finishes, start the bot with start-bot.bat (setup can also
+launch it for you). A window stays open while the bot runs. The same output
+is written to bot.log in this folder.
+
+To stop the bot, close that window or press Ctrl+C in it.
+
+To set this up without prompts, run:
+
+  setup.bat -Yes
+
+or:
+
+  setup.bat /y
+
+Unattended mode still cannot invent a Discord token. Put the token in
+data\.discord-token first, or run setup.bat once interactively.
+
+Re-running setup.bat is safe. It skips tools that are already in the tools
+folder and only downloads what is missing. Cached zip files are kept in
+tools\downloads.
+
+Liked Songs and Spotify search use the Spotify Web API. If .env was created
+from the example, add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET there if
+you want those features. If the API refuses the request (for example a
+Premium 403), those commands will not work until the API allows this app
+again. Playing a song by name still works through YouTube.
+
+Updates
+-------
+The code lives in a public GitHub repo named in update.json. Each time you run
+start-bot.bat it checks the main branch once. If there is a newer version it
+shows the change and asks:
+
+  An update is available. Install it now? (Y/N)
+
+Press Y to install, or N (or wait a minute) to keep running what you have.
+An update replaces the bot's code only. It never touches .env, the data folder
+(your token, Spotify login, eq settings, and saved queue), or the tools folder.
+If the packages the bot needs changed, it reinstalls them first, and if that
+fails nothing is changed. The installed version is remembered in
+.version-installed. If the check cannot reach GitHub it prints one line and
+starts the bot as usual.
+
+To skip the check for one run:   start-bot.bat -NoUpdateCheck
+To turn it off for good:         put UPDATE_CHECK=off in .env
+
+start-bot also runs "yt-dlp -U" at launch to keep tools\yt-dlp.exe current,
+because YouTube changes often. YTDLP_AUTO_UPDATE=off in .env turns that off.
+
+YouTube says "Sign in to confirm you're not a bot"
+--------------------------------------------------
+Some home connections get blocked by YouTube. The bot replies with a short
+message when this happens. To fix it, give yt-dlp cookies from a browser that
+is signed in to YouTube. Use ONE of these:
+
+  1. Set YTDLP_COOKIES_FROM_BROWSER=firefox in .env (or chrome, edge, brave).
+     Sign in to YouTube in that browser first. Firefox works best on Windows.
+     Chrome and Edge often fail to hand over their cookies while the browser
+     is open, so close it or switch to Firefox.
+  2. Or save a Netscape-format cookies file as data\youtube-cookies.txt. If
+     this file exists it is used instead of the browser setting.
+
+Then restart start-bot, and send "resume" to the bot. The cookies belong to
+your Google account, so keep the data folder private. The bot already gives
+yt-dlp its own Node.js to solve YouTube's checks, so no extra install is
+needed. Also make sure the bot window says yt-dlp updated at launch.
+
+install.bat is a shortcut that runs setup.bat.

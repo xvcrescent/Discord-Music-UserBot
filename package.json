@@ -1,0 +1,28 @@
+{
+  "name": "dm-music-player",
+  "private": true,
+  "version": "1.0.0",
+  "description": "DM-driven music player that logs in as a Discord user account and streams YouTube audio into that user's voice channel.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@snazzah/davey": "^0.1.12",
+    "@trickstarcandina/discordjs-selfbot": "0.5.0",
+    "dotenv": "^16.4.7",
+    "https-proxy-agent": "^7.0.6",
+    "opusscript": "^0.0.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
