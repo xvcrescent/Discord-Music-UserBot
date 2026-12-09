@@ -5,10 +5,6 @@ import { createRequire } from "node:module";
 import { config as loadDotenv } from "dotenv";
 import { readConfig, spotifyConfigured } from "./config.js";
 import { Equalizer } from "./audio/equalizer.js";
-import { createFailureReporter } from "./playback/failureReport.js";
-import { createYoutubeFallback } from "./youtube/botCheckFallback.js";
-import { createCookieFileWatcher } from "./youtube/cookieFile.js";
-import { describeCookieSource, YtdlpError, ytdlpExtrasFor } from "./youtube/ytdlp.js";
 import { createAudioStarter, playFile, type VoiceConnectionLike } from "./discord/audio.js";
 import { GatewayVoiceCache } from "./discord/gatewayVoice.js";
 import { presencesForUser } from "./discord/voiceSnapshot.js";
@@ -121,14 +117,6 @@ if (!config.discordToken) {
 process.env.FFMPEG_PATH = config.ffmpegPath;
 warnIfMissing(config.ffmpegPath, ["-version"], "ffmpeg");
 warnIfMissing(config.ytDlpPath, ["--version"], "yt-dlp");
-// YouTube bot-check fallbacks (other player clients, then automatic browser cookies). Session memory only.
-const youtubeFallback = createYoutubeFallback({ autoBrowserCookies: config.ytDlpAutoBrowserCookies });
-const cookieFile = createCookieFileWatcher(config.ytDlpCookiesFile);
-const ytdlpExtras = ytdlpExtrasFor(config, { cookieFile, onCookieSourceChange: () => youtubeFallback.reset() });
-console.log(`yt-dlp: ${describeCookieSource(ytdlpExtras())}${config.ytDlpJsRuntime ? ", Node.js for YouTube challenges" : ""}.`);
-console.log(
-  `yt-dlp: bot-check fallbacks on (other player clients${config.ytDlpAutoBrowserCookies ? ", automatic browser cookies" : ""}).`,
-);
 
 const spotify = spotifyConfigured(config)
   ? new SpotifyMetadata({
@@ -217,11 +205,6 @@ let dmPollSeeded = false;
 let connection: VoiceConnectionLike | null = null;
 const pending = new Map<string, PendingChoice>();
 
-const failureReporter = createFailureReporter({
-  send: (channelId, text) => {
-    void notify(channelId, text);
-  },
-});
 const player = new Player({
   idleMs: config.idleTimeoutMs,
   schedule: (ms, fn) => {
@@ -320,15 +303,12 @@ const player = new Player({
   },
   start: createAudioStarter({
     binary: config.ytDlpPath,
-    extras: ytdlpExtras,
-    fallback: youtubeFallback,
     play: (filePath, seekSeconds) => {
       const active = connection ?? client.voice.connection;
       if (!active) throw new Error("Not connected to voice.");
       return playFile(active, filePath, equalizer, seekSeconds ?? 0);
     },
     onFile: (track, filePath) => {
-      failureReporter.flush(track.replyChannelId);
       rememberNowPlaying(track, filePath);
     },
   }),
@@ -341,16 +321,7 @@ const player = new Player({
       console.error(`[resume] restored track failed; not posting: ${publicError(error, secrets)}`);
       return;
     }
-    const text = publicError(error, secrets);
-    if (/^Paused after several tracks failed/i.test(text)) {
-      failureReporter.paused(track.replyChannelId);
-      return;
-    }
-    if (error instanceof YtdlpError) {
-      failureReporter.fail({ replyChannelId: track.replyChannelId, label: trackLabel(track) }, text);
-      return;
-    }
-    void notify(track.replyChannelId, `Couldn't play ${trackLabel(track)}. ${text}`);
+    void notify(track.replyChannelId, `Couldn't play ${trackLabel(track)}. ${publicError(error, secrets)}`);
   },
   onLeave: (presence) => {
     console.log(`[voice] left ${presence.guildName} / ${presence.channelName} after the queue sat empty`);
@@ -956,8 +927,6 @@ async function onMessage(message: IncomingMessage): Promise<void> {
     forcedPresence: sideChat ?? undefined,
     rejoinVoice,
     leaveVoiceKeepQueue,
-    ytdlpExtras,
-    ytdlpFallback: youtubeFallback,
   });
 
   if (sideChat) {

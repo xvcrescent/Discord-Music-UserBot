@@ -142,23 +142,6 @@ On Y it downloads the commit zip into `tools\downloads`, runs `npm ci` in a stag
 
 `start-bot.ps1` also runs `tools\yt-dlp.exe -U` at launch and prints the version. `YTDLP_AUTO_UPDATE=off` stops that.
 
-## YouTube "Sign in to confirm you're not a bot"
-
-Some home connections get this from YouTube. The bot now works around it by itself. Only when a download hits the bot check (any other yt-dlp error behaves as before and is cut to one sentence; the full text goes to `bot.log`), it tries, in order:
-
-1. **Other player clients**, up to two retries: `--extractor-args youtube:player_client=tv_simply,android_vr`, then `mweb,tv`. Without cookies or a PO token these serve a small muxed 360p stream, which is fine for audio. The names were checked against yt-dlp 2026.12.6 (`INNERTUBE_CLIENTS` in `yt_dlp/extractor/youtube/_base.py`).
-2. **Cookies from a browser on this PC**, only when no cookies are configured: `--cookies-from-browser` for Firefox, then Edge, Chrome, Brave, whichever has a profile under `%APPDATA%` / `%LOCALAPPDATA%`. `YTDLP_AUTO_BROWSER_COOKIES=off` turns this step off.
-
-Once a session has seen the block, later tracks go straight to the step that worked, steps that failed are not retried for 10 minutes, and a new or changed `youtube-cookies.txt` starts over. Nothing is saved to disk, so a restart starts fresh. `bot.log` says which step worked, for example `[yt-dlp] YouTube bot check: Firefox cookies worked; using it for the rest of this session`. Spotify playlists and Liked Songs go through the same path, one YouTube search per track. A YouTube playlist link lookup gets the same fallbacks.
-
-Only if every step fails does the bot say "YouTube is blocking this PC", and when several tracks fail in a row it sends one message for all of them, then pauses (send `resume` or `skip`).
-
-**Which browser works.** Use Firefox: sign in to YouTube in it once. Edge, Chrome and Brave are Chromium browsers, and yt-dlp can only read their cookies when the browser is completely closed (the cookie database is locked while it runs, "Could not copy Chrome cookie database"). Newer versions also encrypt cookies so that only the browser itself can read them ("Failed to decrypt with DPAPI", yt-dlp issue 10927); yt-dlp's developers do not expect that to be fixed on Windows. When only Chromium browsers are found and they fail, the bot says so and points to Firefox or the cookies file.
-
-**The cookies file is the most reliable option.** Save a Netscape-format `data\youtube-cookies.txt` and it is used before anything else. Export it from a private window: sign in to YouTube, open `https://www.youtube.com/robots.txt` in the same tab, export the youtube.com cookies with a cookies.txt extension, then close the window. At startup and whenever the file changes, the bot logs `[cookies] using data\youtube-cookies.txt (N YouTube cookies, signed in)` or, if it is not usable, `[cookies] data\youtube-cookies.txt is ignored: ...` with the reason (not Netscape format, no youtube.com cookies, sign-in cookies expired). A bad file is skipped instead of breaking every download. `YTDLP_COOKIES_FROM_BROWSER` in `.env` (for example `firefox`, `edge`, or `firefox:PROFILE`) still pins one browser and turns the automatic browser step off.
-
-The bot also passes `--js-runtimes node:<path to its own node>` to yt-dlp, because yt-dlp 2025.11.12 and later needs a JavaScript runtime to solve YouTube's challenges and otherwise looks only for Deno. `YTDLP_JS_RUNTIME=off` removes that flag; the bot also drops it by itself if the installed yt-dlp is too old to know it.
-
 ## Running under the supervisor
 
 Start with `setsid nohup scripts/run.sh >/dev/null 2>&1 &`. It reads `data/.discord-token`, appends to `bot.log`, restarts the bot after any exit with backoff, and stops after 3 token rejections (exit 78). To restart the bot, `kill` the node child (it writes `data/resume.json` and the supervisor starts a new one). To stop everything, `kill $(cat data/supervisor.pid)`. Do not start a second copy by hand.

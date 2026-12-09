@@ -1,5 +1,3 @@
-import { fileURLToPath } from "node:url";
-
 export type UnauthorizedBehavior = "ignore" | "reply";
 
 export interface AppConfig {
@@ -12,17 +10,6 @@ export interface AppConfig {
   pendingTtlMs: number;
   maxTracks: number;
   ytDlpPath: string;
-  /** Netscape cookies file for yt-dlp (data/youtube-cookies.txt). Used only when the file exists. */
-  ytDlpCookiesFile: string;
-  /** Browser name for yt-dlp --cookies-from-browser (YTDLP_COOKIES_FROM_BROWSER). Empty means none. */
-  ytDlpCookiesFromBrowser: string;
-  /** Tell yt-dlp to use this bot's Node.js to solve YouTube challenges. On unless YTDLP_JS_RUNTIME=off. */
-  ytDlpJsRuntime: boolean;
-  /**
-   * After a YouTube bot check with no cookies configured, try cookies from the browsers installed on
-   * this PC (Firefox, Edge, Chrome, Brave). On unless YTDLP_AUTO_BROWSER_COOKIES=off.
-   */
-  ytDlpAutoBrowserCookies: boolean;
   ffmpegPath: string;
   spotifyMarket: string;
   selfDeaf: boolean;
@@ -72,10 +59,6 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     pendingTtlMs: integerSetting(env.DISAMBIGUATION_TIMEOUT_SECONDS, 120, 1) * 1000,
     maxTracks: integerSetting(env.MAX_TRACKS, 50, 1),
     ytDlpPath: env.YT_DLP_PATH?.trim() || "yt-dlp",
-    ytDlpCookiesFile: fileURLToPath(new URL("../data/youtube-cookies.txt", import.meta.url)),
-    ytDlpCookiesFromBrowser: env.YTDLP_COOKIES_FROM_BROWSER?.trim() ?? "",
-    ytDlpJsRuntime: !/^(0|false|no|off)$/i.test(env.YTDLP_JS_RUNTIME?.trim() ?? ""),
-    ytDlpAutoBrowserCookies: !/^(0|false|no|off)$/i.test(env.YTDLP_AUTO_BROWSER_COOKIES?.trim() ?? ""),
     ffmpegPath: env.FFMPEG_PATH?.trim() || "ffmpeg",
     spotifyMarket: env.SPOTIFY_MARKET?.trim() || "US",
     selfDeaf: env.SELF_DEAF?.trim().toLowerCase() === "true",

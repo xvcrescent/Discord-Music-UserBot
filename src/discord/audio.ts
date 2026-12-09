@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
-import type { YoutubeFallback } from "../youtube/botCheckFallback.js";
-import { createYoutubeDownloader, type SpawnFn, type YtdlpExtras } from "../youtube/ytdlp.js";
+import { createYoutubeDownloader, type SpawnFn } from "../youtube/ytdlp.js";
 import type { PlaybackHandle } from "../playback/player.js";
 import type { Equalizer } from "../audio/equalizer.js";
 import type { Track } from "../types.js";
@@ -92,17 +91,10 @@ export function playFile(connection: VoiceConnectionLike, filePath: string, equa
 export function createAudioStarter(options: {
   binary: string;
   spawnImpl?: SpawnFn;
-  extras?: () => YtdlpExtras;
-  fallback?: YoutubeFallback;
   play: (filePath: string, seekSeconds?: number) => PlaybackHandle;
   onFile?: (track: Track, filePath: string) => void;
 }) {
-  const downloader = createYoutubeDownloader({
-    binary: options.binary,
-    spawnImpl: options.spawnImpl,
-    extras: options.extras,
-    fallback: options.fallback,
-  });
+  const downloader = createYoutubeDownloader({ binary: options.binary, spawnImpl: options.spawnImpl });
   return async function start(track: Track, ctx: { signal: AbortSignal }): Promise<PlaybackHandle> {
     if (ctx.signal.aborted) throw new Error("cancelled");
     const file = await downloader.materialize(track.searchQuery, track.directUrl, ctx.signal);
