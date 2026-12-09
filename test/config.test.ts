@@ -26,6 +26,13 @@ describe("config", () => {
     expect(readConfig({ YTDLP_JS_RUNTIME: "0" }).ytDlpJsRuntime).toBe(false);
   });
 
+  it("turns automatic browser cookies off only when asked", () => {
+    expect(readConfig({}).ytDlpAutoBrowserCookies).toBe(true);
+    expect(readConfig({ YTDLP_AUTO_BROWSER_COOKIES: "on" }).ytDlpAutoBrowserCookies).toBe(true);
+    expect(readConfig({ YTDLP_AUTO_BROWSER_COOKIES: "off" }).ytDlpAutoBrowserCookies).toBe(false);
+    expect(readConfig({ YTDLP_AUTO_BROWSER_COOKIES: " 0 " }).ytDlpAutoBrowserCookies).toBe(false);
+  });
+
   it("turns the audio watchdog on only when asked", () => {
     expect(readConfig({ AUDIO_WATCHDOG: "1" }).audioWatchdog).toBe(true);
     expect(readConfig({ AUDIO_WATCHDOG: "true" }).audioWatchdog).toBe(true);

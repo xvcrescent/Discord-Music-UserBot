@@ -2,7 +2,8 @@ import { spotifyConfigured, type AppConfig } from "./config.js";
 import { decideIncoming, type Decision } from "./decision/incoming.js";
 import { isDirectMediaUrl } from "./decision/spotifyUrl.js";
 import { detectYoutubePlaylist } from "./decision/youtubePlaylist.js";
-import { listYoutubePlaylist, ytdlpExtrasFor } from "./youtube/ytdlp.js";
+import type { YoutubeFallback } from "./youtube/botCheckFallback.js";
+import { listYoutubePlaylist, ytdlpExtrasFor, type YtdlpExtras } from "./youtube/ytdlp.js";
 import { formatEnqueue, formatJoinReply, formatQueue, JOIN_NOT_IN_VOICE, NOT_IN_VOICE } from "./decision/replies.js";
 import type { Player, RequestResult } from "./playback/player.js";
 import { formatEqualizer, type Equalizer } from "./audio/equalizer.js";
@@ -33,6 +34,9 @@ export interface HandleDmInput {
   forcedPresence?: VoicePresence;
   rejoinVoice?: (presence: VoicePresence) => Promise<"joined" | "resumed">;
   leaveVoiceKeepQueue?: () => Promise<void>;
+  /** Shared yt-dlp extras and bot-check fallback, so playlist lookups use what already worked. */
+  ytdlpExtras?: () => YtdlpExtras;
+  ytdlpFallback?: YoutubeFallback;
 }
 
 export interface HandleDmResult {
@@ -249,7 +253,8 @@ async function resolveQuery(
       youtubePlaylist,
       input.config.maxTracks,
       undefined,
-      ytdlpExtrasFor(input.config),
+      input.ytdlpExtras ?? ytdlpExtrasFor(input.config),
+      input.ytdlpFallback,
     );
     const note = result.truncated
       ? `That playlist is longer than ${input.config.maxTracks} tracks, so I queued the first ${input.config.maxTracks}.`

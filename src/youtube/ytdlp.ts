@@ -3,6 +3,16 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Strategy, YoutubeFallback } from "./botCheckFallback.js";
+import type { CookieFileReport } from "./cookieFile.js";
+
+/** A yt-dlp download failed. Marks errors whose "Couldn't play" messages may be grouped. */
+export class YtdlpError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "YtdlpError";
+  }
+}
 
 export interface SpawnResult {
   code: number;
@@ -56,13 +66,34 @@ export function jsRuntimeArgs(nodePath: string): string[] {
   return exe ? ["--js-runtimes", `node:${exe}`] : [];
 }
 
-/** Builds the extras fresh on every call, so a cookies file added later is picked up. */
+/**
+ * Builds the extras fresh on every call, so a cookies file added later is picked up.
+ * With `cookieFile`, data\youtube-cookies.txt is only used when it passes the check (Netscape
+ * format, not expired); a bad file is ignored with a log line instead of breaking every download.
+ * `onCookieSourceChange` runs when the file starts or stops being used, so session memory can reset.
+ */
 export function ytdlpExtrasFor(
   config: YtdlpExtrasConfig,
-  options: { nodePath?: string; fileExists?: (filePath: string) => boolean } = {},
+  options: {
+    nodePath?: string;
+    fileExists?: (filePath: string) => boolean;
+    cookieFile?: { check: () => CookieFileReport };
+    onCookieSourceChange?: () => void;
+  } = {},
 ): () => YtdlpExtras {
+  const baseExists = options.fileExists ?? existsSync;
+  let lastSignature: string | null = null;
+  const fileExists = options.cookieFile
+    ? (filePath: string) => {
+        if (filePath !== config.ytDlpCookiesFile) return baseExists(filePath);
+        const report = options.cookieFile!.check();
+        if (lastSignature !== null && lastSignature !== report.signature) options.onCookieSourceChange?.();
+        lastSignature = report.signature;
+        return report.usable;
+      }
+    : baseExists;
   return () => ({
-    cookies: cookieArgs(config.ytDlpCookiesFile, config.ytDlpCookiesFromBrowser, options.fileExists),
+    cookies: cookieArgs(config.ytDlpCookiesFile, config.ytDlpCookiesFromBrowser, fileExists),
     jsRuntime: config.ytDlpJsRuntime ? jsRuntimeArgs(options.nodePath ?? process.execPath) : [],
   });
 }
@@ -132,6 +163,8 @@ export function createYoutubeDownloader(options: {
   binary: string;
   spawnImpl?: SpawnFn;
   extras?: () => YtdlpExtras;
+  /** The bot-check fallback chain. Without it a bot check fails the track right away. */
+  fallback?: YoutubeFallback;
 }) {
   const run = options.spawnImpl ?? defaultSpawn;
   // An older yt-dlp does not know --js-runtimes. Drop it after the first rejection.
@@ -155,22 +188,41 @@ export function createYoutubeDownloader(options: {
         const template = path.join(directory, "audio.%(ext)s");
         const target = mediaTarget(query, directUrl);
         const extras = options.extras?.() ?? { cookies: [], jsRuntime: [] };
-        const attempt = (withJs: boolean) =>
-          run(
-            options.binary,
-            downloadArgs(target, template, [...(withJs ? extras.jsRuntime : []), ...extras.cookies]),
-            { signal, cwd: directory },
-          );
-        let result = await attempt(jsRuntimeSupported);
-        if (
-          result.code !== 0 &&
-          jsRuntimeSupported &&
-          extras.jsRuntime.length > 0 &&
-          UNKNOWN_JS_RUNTIME_FLAG.test(`${result.stderr}\n${result.stdout}`)
-        ) {
-          jsRuntimeSupported = false;
-          console.error("[yt-dlp] this yt-dlp is too old for --js-runtimes; run start-bot again to update it");
-          result = await attempt(false);
+        const attempt = async (strategy: Strategy | null): Promise<SpawnResult> => {
+          // A failed try can leave partial files behind; start each try with an empty folder.
+          for (const name of await readdir(directory)) await rm(path.join(directory, name), { recursive: true, force: true });
+          const strategyArgs = strategy?.args ?? [];
+          const cookies = strategy?.kind === "browser" ? [] : extras.cookies;
+          const build = (withJs: boolean) => {
+            const args = downloadArgs(target, template, [...(withJs ? extras.jsRuntime : []), ...cookies, ...strategyArgs]);
+            // Warnings are the only place yt-dlp says why a browser's cookies could not be decrypted.
+            return strategy?.kind === "browser" ? args.filter((arg) => arg !== "--no-warnings") : args;
+          };
+          const go = (withJs: boolean) => run(options.binary, build(withJs), { signal, cwd: directory });
+          let result = await go(jsRuntimeSupported);
+          if (
+            result.code !== 0 &&
+            jsRuntimeSupported &&
+            extras.jsRuntime.length > 0 &&
+            UNKNOWN_JS_RUNTIME_FLAG.test(`${result.stderr}\n${result.stdout}`)
+          ) {
+            jsRuntimeSupported = false;
+            console.error("[yt-dlp] this yt-dlp is too old for --js-runtimes; run start-bot again to update it");
+            result = await go(false);
+          }
+          return result;
+        };
+        let result: SpawnResult;
+        let exhausted = false;
+        if (options.fallback) {
+          const outcome = await options.fallback.run((strategy) => attempt(strategy), {
+            hasCookies: extras.cookies.length > 0,
+            signal,
+          });
+          result = outcome.result;
+          exhausted = outcome.exhausted;
+        } else {
+          result = await attempt(null);
         }
         if (signal.aborted) {
           await cleanup();
@@ -179,13 +231,17 @@ export function createYoutubeDownloader(options: {
         if (result.code !== 0) {
           await cleanup();
           const detail = (result.stderr || result.stdout || "yt-dlp failed").trim();
-          console.error(`[yt-dlp] failed: ${detail.slice(0, 600)}`);
-          throw new Error(summarizeYtdlpError(detail, extras.cookies.length > 0));
+          console.error(`[yt-dlp] failed: ${detail.slice(0, exhausted ? 300 : 600)}`);
+          throw new YtdlpError(
+            exhausted && options.fallback
+              ? options.fallback.failureMessage(extras.cookies.length > 0)
+              : summarizeYtdlpError(detail, extras.cookies.length > 0),
+          );
         }
         const filePath = await resolveOutput(directory, result.stdout);
         if (!filePath) {
           await cleanup();
-          throw new Error("yt-dlp finished without an audio file");
+          throw new YtdlpError("yt-dlp finished without an audio file");
         }
         return { filePath, cleanup };
       } catch (error) {
@@ -276,6 +332,7 @@ export async function listYoutubePlaylist(
   maxTracks: number,
   spawnImpl?: SpawnFn,
   extrasProvider?: () => YtdlpExtras,
+  fallback?: YoutubeFallback,
 ): Promise<{ tracks: YoutubePlaylistTrack[]; truncated: boolean }> {
   const extras = extrasProvider?.() ?? { cookies: [], jsRuntime: [] };
   const run = spawnImpl ?? defaultSpawn;
@@ -283,24 +340,38 @@ export async function listYoutubePlaylist(
   const timer = setTimeout(() => controller.abort(), 45_000);
   timer.unref?.();
   try {
-    const result = await run(
-      binary,
-      [
-        "--flat-playlist",
-        "--dump-single-json",
-        "--no-warnings",
-        "--playlist-end",
-        String(maxTracks + 1),
-        ...extras.jsRuntime,
-        ...extras.cookies,
-        playlistUrl,
-      ],
-      { signal: controller.signal },
-    );
+    const attempt = (strategy: Strategy | null) =>
+      run(
+        binary,
+        [
+          "--flat-playlist",
+          "--dump-single-json",
+          "--no-warnings",
+          "--playlist-end",
+          String(maxTracks + 1),
+          ...extras.jsRuntime,
+          ...(strategy?.kind === "browser" ? [] : extras.cookies),
+          ...(strategy?.args ?? []),
+          playlistUrl,
+        ],
+        { signal: controller.signal },
+      );
+    // A playlist lookup rarely hits the bot check, but when it does it gets the same fallbacks.
+    const outcome = fallback
+      ? await fallback.run((strategy) => attempt(strategy), {
+          hasCookies: extras.cookies.length > 0,
+          signal: controller.signal,
+        })
+      : null;
+    const result = outcome ? outcome.result : await attempt(null);
     if (result.code !== 0) {
       const detail = (result.stderr || result.stdout || "yt-dlp failed").trim();
       console.error(`[yt-dlp] playlist failed: ${detail.slice(0, 600)}`);
-      throw new Error(summarizeYtdlpError(detail, extras.cookies.length > 0));
+      throw new Error(
+        outcome?.exhausted && fallback
+          ? fallback.failureMessage(extras.cookies.length > 0)
+          : summarizeYtdlpError(detail, extras.cookies.length > 0),
+      );
     }
     const parsed: unknown = JSON.parse(result.stdout);
     const entries = isRecord(parsed) && Array.isArray(parsed.entries) ? parsed.entries : [];

@@ -72,16 +72,32 @@ because YouTube changes often. YTDLP_AUTO_UPDATE=off in .env turns that off.
 
 YouTube says "Sign in to confirm you're not a bot"
 --------------------------------------------------
-Some home connections get blocked by YouTube. The bot replies with a short
-message when this happens. To fix it, give yt-dlp cookies from a browser that
-is signed in to YouTube. Use ONE of these:
+Some home connections get blocked by YouTube. The bot works around it by
+itself: when a song hits the block it retries with other YouTube player
+clients, then tries cookies from a browser on this PC (Firefox, then Edge,
+Chrome, Brave) and remembers what worked until you restart. bot.log shows
+which one worked. You only see "YouTube is blocking this PC" if all of that
+failed, and then you get ONE message (not one per song), and the bot pauses.
 
-  1. Set YTDLP_COOKIES_FROM_BROWSER=firefox in .env (or chrome, edge, brave).
-     Sign in to YouTube in that browser first. Firefox works best on Windows.
-     Chrome and Edge often fail to hand over their cookies while the browser
-     is open, so close it or switch to Firefox.
-  2. Or save a Netscape-format cookies file as data\youtube-cookies.txt. If
-     this file exists it is used instead of the browser setting.
+To make it work reliably, do ONE of these:
+
+  1. Sign in to YouTube in FIREFOX (once). That is all; the bot finds it.
+     Firefox is the only browser whose cookies can always be read. Edge,
+     Chrome and Brave only work while they are completely closed, and newer
+     versions lock their cookies to the browser so nothing else can read
+     them. If only those are found and fail, the bot tells you.
+  2. Or save a Netscape-format cookies file as data\youtube-cookies.txt. It
+     is used before anything else. Make it from a private window: sign in to
+     YouTube, open https://www.youtube.com/robots.txt in the same tab, export
+     the youtube.com cookies with a "cookies.txt" extension, close the window.
+     The bot window prints "[cookies] using data\youtube-cookies.txt" when it
+     is used, or "[cookies] ... is ignored: <reason>" if the file is not
+     Netscape format, has no youtube.com cookies, or its sign-in expired.
+
+.env settings (all optional):
+  YTDLP_AUTO_BROWSER_COOKIES=off   do not try browsers automatically
+  YTDLP_COOKIES_FROM_BROWSER=firefox   always use this browser (or
+                                   firefox:PROFILE) instead of the automatic one
 
 Then restart start-bot, and send "resume" to the bot. The cookies belong to
 your Google account, so keep the data folder private. The bot already gives

@@ -18,6 +18,11 @@ export interface AppConfig {
   ytDlpCookiesFromBrowser: string;
   /** Tell yt-dlp to use this bot's Node.js to solve YouTube challenges. On unless YTDLP_JS_RUNTIME=off. */
   ytDlpJsRuntime: boolean;
+  /**
+   * After a YouTube bot check with no cookies configured, try cookies from the browsers installed on
+   * this PC (Firefox, Edge, Chrome, Brave). On unless YTDLP_AUTO_BROWSER_COOKIES=off.
+   */
+  ytDlpAutoBrowserCookies: boolean;
   ffmpegPath: string;
   spotifyMarket: string;
   selfDeaf: boolean;
@@ -70,6 +75,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     ytDlpCookiesFile: fileURLToPath(new URL("../data/youtube-cookies.txt", import.meta.url)),
     ytDlpCookiesFromBrowser: env.YTDLP_COOKIES_FROM_BROWSER?.trim() ?? "",
     ytDlpJsRuntime: !/^(0|false|no|off)$/i.test(env.YTDLP_JS_RUNTIME?.trim() ?? ""),
+    ytDlpAutoBrowserCookies: !/^(0|false|no|off)$/i.test(env.YTDLP_AUTO_BROWSER_COOKIES?.trim() ?? ""),
     ffmpegPath: env.FFMPEG_PATH?.trim() || "ffmpeg",
     spotifyMarket: env.SPOTIFY_MARKET?.trim() || "US",
     selfDeaf: env.SELF_DEAF?.trim().toLowerCase() === "true",
