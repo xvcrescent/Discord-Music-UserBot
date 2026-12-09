@@ -1,8 +1,11 @@
-import { placeLabel, trackLabel, type ControlName, type Track, type VoicePresence } from "../types.js";
+import { placeLabel, type ControlName, type VoicePresence } from "../types.js";
 import { formatHelpText } from "./commandCatalog.js";
 
 export const NOT_IN_VOICE =
   "I couldn't find you in a voice channel in any server we both share. Join one and send the song again.";
+
+export const OTHER_LINK =
+  "This version plays Spotify only. Send a song name or a Spotify track, album, or playlist link.";
 
 export const JOIN_NOT_IN_VOICE =
   "I couldn't find you in a voice channel in any server we both share. Join one and send join again.";
@@ -48,46 +51,4 @@ export function formatJoinAsk(presences: readonly VoicePresence[]): string {
 export function formatJoinReply(presence: VoicePresence, resumed: boolean): string {
   const where = `${presence.channelName} in ${presence.guildName}`;
   return resumed ? `Rejoined ${where}.` : `Joined ${where}.`;
-}
-
-export function formatEnqueue(input: {
-  started: Track | null;
-  queued: Track[];
-  presence: VoicePresence;
-  note?: string;
-  position: number;
-}): string {
-  const where = placeLabel(input.presence);
-  const lines: string[] = [];
-  if (input.note) lines.push(input.note);
-  if (input.started) {
-    const more =
-      input.queued.length > 0
-        ? ` Queued ${input.queued.length} more.`
-        : "";
-    lines.push(`Playing ${trackLabel(input.started)} in ${where}.${more}`);
-  } else if (input.queued.length === 1) {
-    lines.push(`Queued ${trackLabel(input.queued[0]!)} (#${input.position}) in ${where}.`);
-  } else {
-    lines.push(`Queued ${input.queued.length} tracks in ${where}, starting at #${input.position}.`);
-  }
-  return lines.join("\n");
-}
-
-export function formatQueue(
-  presence: VoicePresence,
-  current: Track | null,
-  upcoming: readonly Track[],
-  paused: boolean,
-): string {
-  const where = placeLabel(presence);
-  if (!current && upcoming.length === 0) return `Nothing is queued in ${where}.`;
-  const lines = [`Queue for ${where}${paused ? " (paused)" : ""}:`];
-  const listed = current ? [current, ...upcoming] : [...upcoming];
-  listed.slice(0, 20).forEach((track, index) => {
-    const prefix = current && index === 0 ? "Now playing: " : "";
-    lines.push(`${index + 1}. ${prefix}${trackLabel(track)}`);
-  });
-  if (listed.length > 20) lines.push(`…and ${listed.length - 20} more`);
-  return lines.join("\n");
 }

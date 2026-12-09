@@ -1,149 +1,134 @@
-# DM music player
+# Discord Music UserBot — Spotify branch
 
-A private music player for a Discord **user account**. You send it a DM while you are in a voice channel. It joins that channel and plays the song. Friends on the allowlist can do the same.
+A private music player for a Discord **user account** that works like Spoticord. The bot shows up as a **Spotify Connect device** in your Spotify app. Pick it, choose music in Spotify, and it plays in your Discord voice channel. You can also control it by DM, just like the `main` branch.
 
-Audio comes from YouTube (via yt-dlp and ffmpeg). Spotify is used only as a metadata lookup: a link or a text search becomes a title, an artist, and, for an album or playlist, a list of tracks. Those names are then searched on YouTube. Spotify audio is never requested or played.
+This branch uses **Spotify Soloist**, Spotify's official headless Spotify Connect player for personal projects. There is no YouTube, yt-dlp, or ffmpeg on this branch.
 
-**Discord's Terms of Service prohibit automating a user account.** Running this can get the account disabled. It is here for Ethan's private use, with that risk accepted. It is not a Discord bot application and it does not log in with an email and password.
+**Discord's Terms of Service prohibit automating a user account.** Running this can get the account disabled. It is here for private use, with that risk accepted. It is not a Discord bot application and it does not log in with an email and password.
 
-## How a request becomes audio
+## What you need
 
-1. The process logs in with the user token in `DISCORD_TOKEN`.
-2. A DM arrives. Guild messages are ignored. The sender must be the account itself or an id in `ALLOWED_USER_IDS`. Anyone else is ignored, unless `UNAUTHORIZED_BEHAVIOR=reply`.
-3. The text is either a command (`skip`, `stop`, `leave`, `queue`, `pause`, `resume`) or a song request.
-4. For a request, the player looks at voice states in servers the account is in. Voice states come from the gateway cache that Discord fills on login and keeps current, so nothing is fetched at startup and no other server is polled. The bot subscribes to the servers for a live lookup only when someone who is not in the bot's current voice channel asks it to join or play and the cache has no voice channel for them. A hit means that person is in a voice channel there, so the server is mutual. No hit: it replies that it couldn't find them. More than one server: it asks which one, and the next DM can be a number, the server name, or the server id.
-5. A Spotify link is resolved with the Web API client-credentials flow. Plain text is searched on Spotify when credentials are set, and otherwise used as-is. A normal `http(s)` URL is handed to yt-dlp directly.
-6. yt-dlp downloads that YouTube audio to a temp file. ffmpeg (through the voice library) turns it into audio for Discord. The temp file is deleted when the track ends, is skipped, or fails.
-7. Each voice channel has its own queue. The account can be connected to one voice channel at a time; a request from another channel moves it and leaves the previous queue in memory.
-8. When a queue stays empty for `IDLE_TIMEOUT_SECONDS`, the account leaves voice. `leave` leaves immediately.
+- **Windows 10 version 2004 (build 19041) or newer, or Windows 11, x64.** The audio capture uses Windows process loopback.
+- **Spotify Premium.** Soloist only works with Premium, and the API key has to come from a Premium account.
+- **A Spotify Soloist API key** (starts with `spak_`). Create it in the [Spotify for Developers dashboard](https://developer.spotify.com/dashboard) while you are logged in with your Premium account. The key is personal, so don't share it or put it in the repo.
+- Your phone or computer with Spotify on **the same network** as the PC that runs the bot, the first time you pair it.
+- A Discord user token (see `SETUP-WINDOWS.txt`).
 
-## Requirements
+## How it works
 
-- Node.js 22.12 or newer
-- ffmpeg on `PATH` (or `FFMPEG_PATH`)
-- a current yt-dlp on `PATH` (or `YT_DLP_PATH`). Distro packages are often too old for YouTube.
+1. `start-bot.bat` starts Node, and Node starts `tools\soloist\soloist.exe` (Spotify Soloist) as a child process. It uses your device name (`SOLOIST_DEVICE_NAME`, default **Discord Music Bot**), its own data folder (`data\soloist`), and its WebSocket API on `127.0.0.1` only.
+2. Soloist appears in the Spotify app's device list (Spotify Connect, found over the local network). The first time you pick it, Spotify logs Soloist in to your account. That login is kept in `data\soloist`, so after that you can pick the device from anywhere, like any other speaker.
+3. Soloist plays the audio on the PC. `tools\soloist-capture.exe` is a small helper that `setup.bat` builds from `native\SoloistCapture.cs` with the C# compiler that comes with Windows. It records **only Soloist's audio**, using the same Windows API OBS uses for app audio capture, and passes it to Node as raw 48 kHz stereo PCM.
+4. Node runs that audio through the existing equalizer (`bass`, `treble`, `volume`, saved in `data\eq.json`) and sends it to your Discord voice channel. Audio only flows while Spotify is playing on this device.
+5. Spotify owns the queue and playback. The DM commands become Soloist commands (play, pause, skip, previous, queue, shuffle, repeat, and so on), so the Spotify app and the DMs always agree.
+6. If you start playback from the Spotify app while the bot is not in voice, it joins the voice channel of the last allowed person who sent a command, or `FOLLOW_USER_ID`. It does this only when the Discord gateway cache shows that person in exactly one voice channel. It leaves after Spotify has been paused for `IDLE_TIMEOUT_SECONDS`.
 
-```sh
-# Debian/Ubuntu
-sudo apt-get update && sudo apt-get install -y ffmpeg
-sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
-sudo chmod a+x /usr/local/bin/yt-dlp
+Soloist also plays out of the PC's normal speakers. To keep it quiet locally, set `SOLOIST_AUDIO_DEVICE` to an output you never listen to. `tools\soloist-capture.exe --list-devices` prints the IDs. The capture still works because it records Soloist itself, not the speakers.
 
-node -v
-ffmpeg -version
-yt-dlp --version
-```
+## Setup (Windows)
 
-On Windows, follow `SETUP-WINDOWS.txt`: double-click `setup.bat` (it downloads a portable Node.js, ffmpeg, and yt-dlp into the `tools` folder if they are missing), then use `start-bot.bat`. Stop any other copy of this account (including the one on the cloud computer) before starting, or the two sessions will fight over voice.
+Double-click `setup.bat`. It:
 
-## Setup
+- downloads a portable Node.js into `tools\node` if needed, then runs `npm ci`
+- downloads Spotify Soloist from Spotify's own link (`soloist-builds.spotifycdn.com`) into `tools\soloist`. It downloads again when the build is 60 days old, because **Soloist builds stop working 90 days after they are built**.
+- builds `tools\soloist-capture.exe` and runs its self-test
+- creates `.env` from `.env.example`, and asks for your Soloist API key and Discord token without showing them on screen
 
-```sh
-npm install
-cp .env.example .env
-```
+Then run `start-bot.bat`, open Spotify, tap the devices button, and pick **Discord Music Bot**.
 
-Edit `.env`. Do not commit it. `.env` is gitignored.
+**Run `setup.bat` again at least every couple of months** to get a fresh Soloist build. If a build expires, the bot window says so.
+
+## Settings (`.env`)
+
+`.env` is gitignored. Never commit it.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `DISCORD_TOKEN` | yes | User token for the account that joins voice. Not a bot token, and no `Bot ` prefix. |
-| `SPOTIFY_CLIENT_ID` | no | Spotify application client id. Metadata only. |
-| `SPOTIFY_CLIENT_SECRET` | no | Spotify application client secret. |
-| `ALLOWED_USER_IDS` | no | Extra Discord user snowflakes, comma or space separated. The logged-in account is always allowed. Empty means only that account. |
+| `DISCORD_TOKEN` | yes | User token. `start-bot` reads it from `data\.discord-token`. |
+| `SPOTIFY_SOLOIST_API_KEY` | yes | Your Soloist key (`spak_…`). At startup the bot saves it into Soloist's data folder through stdin (`soloist setup-api-key`), so it never shows up in a command line or log. |
+| `SOLOIST_DEVICE_NAME` | no | Name in the Spotify device list. Default `Discord Music Bot`. |
+| `SOLOIST_INITIAL_VOLUME` | no | Soloist's starting volume, 0–100. Default `100`, which keeps the same loudness as `main`. The Spotify volume slider changes it afterwards. The `volume` DM command still scales what Discord hears. |
+| `SOLOIST_AUDIO_DEVICE` | no | Windows audio output ID for Soloist. Empty means the default output. |
+| `FOLLOW_USER_ID` | no | Whose voice channel to join when playback starts from the Spotify app. Defaults to the first `ALLOWED_USER_IDS` entry. |
+| `SOLOIST_PATH`, `SOLOIST_CAPTURE_PATH` | no | Override `tools\soloist\soloist.exe` and `tools\soloist-capture.exe`. |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | no | Spotify Web API app keys. Needed only to search by song name in a DM, to queue an album or playlist behind the current song, and for Liked Songs. Links and the Spotify app work without them. |
+| `SPOTIFY_MARKET` | no | Market for Web API lookups. Default `US`. |
+| `ALLOWED_USER_IDS` | no | Other Discord users who may send commands. The logged-in account is always allowed. |
 | `UNAUTHORIZED_BEHAVIOR` | no | `ignore` (default) or `reply`. |
-| `IDLE_TIMEOUT_SECONDS` | no | Leave voice after the queue has been empty this long. Default `180`. |
+| `IDLE_TIMEOUT_SECONDS` | no | Leave voice after Spotify has been paused this long. Default `180`. |
 | `DISAMBIGUATION_TIMEOUT_SECONDS` | no | How long a "which server?" question stays open. Default `120`. |
-| `MAX_TRACKS` | no | Cap on tracks taken from one album or playlist. Default `50`. |
-| `YT_DLP_PATH` | no | yt-dlp binary. Default `yt-dlp`. |
-| `FFMPEG_PATH` | no | ffmpeg binary. Default `ffmpeg`. |
-| `SPOTIFY_MARKET` | no | Market passed to Spotify. Default `US`. Playlists and albums need to be available there. |
-| `SELF_DEAF` | no | `true` (default) deafens the account so it does not hear the channel. It can still transmit. |
-| `AUDIO_WATCHDOG` | no | `1` turns on the audio-health checks: every 5s it verifies the voice media socket is open and audio packets are leaving, rejoins when not, and restarts the process if a voice join keeps failing. Default `0` (off). `join` is the manual reconnect. |
-| `VOICE_CHAT_POLL` | no | REST fallback for voice-channel side chat commands. `active` (default) reads only the voice channel the bot is in, `off` reads none, `all` also reads every occupied voice channel in every server. |
+| `MAX_TRACKS` | no | Cap on tracks queued from one album, playlist, or Liked Songs. Default `50`. |
+| `SELF_DEAF` | no | `true` deafens the account. Audio it plays is still sent. |
+| `AUDIO_WATCHDOG` | no | `1` turns on the voice health checks and automatic rejoin. Default `0`. |
+| `VOICE_CHAT_POLL` | no | REST fallback for voice-channel side chat commands: `active` (default), `off`, or `all`. |
+| `UPDATE_CHECK` | no | `off` skips the GitHub update check at launch. |
 
-The user token is the `Authorization` value your own Discord session already sends. The client never asks for a password. Treat the token like a password: anyone who has it **is** the account.
-
-Spotify credentials come from a free app at the [Spotify developer dashboard](https://developer.spotify.com/dashboard). Client credentials can read public track, album, and playlist metadata. They cannot play Spotify audio.
-
-## Run
-
-```sh
-npm test
-npm start
-```
-
-`npm test` does not connect to Discord or Spotify. It covers the allowlist, mutual-server voice lookup, ambiguous channels, command parsing, and Spotify link detection, with the Spotify Web API mocked.
-
-On startup the process logs the account name and whether Spotify and the binaries are available. It does not print the token.
+**Liked Songs** needs a one-time login with your Web API app. Add `http://127.0.0.1:3000` as a redirect URI in your Spotify app settings, then run `npm run spotify:login` on the bot's PC. The refresh token is saved in `data\spotify-user.json`.
 
 ## DM commands
 
-Send these as the whole message. A leading `!` or `.` is fine (`!skip`). Anything else is a song request. `play <text>` forces a request, which is how you queue a song whose name is `skip` or `queue`.
+Send a command as the whole message. A leading `!` or `.` is fine. Anything else is a song request. `help` lists every command, grouped by category.
 
 | Message | Effect |
 | --- | --- |
-| `song name` | Search, then play or append to the queue for your current voice channel. |
-| Spotify track / album / playlist link | Resolve metadata, then play or queue those tracks. |
-| `play <text>` | Same as a bare request. |
-| `skip` | Skip the current track. `next` does the same. |
-| `stop` | Stop playback and clear that channel's queue. |
-| `leave` | Disconnect. `disconnect` and `dc` do the same. |
-| `queue` | Show the current track and what is waiting. `q` does the same. |
-| `pause` / `resume` | Pause or resume. `unpause` resumes. |
-| `help` | List the commands. |
+| song name / `play <song>` | Search Spotify and play it. If something is already playing, it is added to the Spotify queue. Needs Web API keys. |
+| Spotify track / album / playlist link | Play it now, or queue it if something is playing. |
+| `liked songs` | Play your Liked Songs. |
+| `skip` / `next` | Skip the current song. |
+| `previous` / `prev` / `back` | Go back. |
+| `pause` / `resume` / `unpause` | Pause or resume Spotify. |
+| `stop`, `skip all` | Pause. Spotify keeps its own queue, so clear it in the app if you want it empty. |
+| `now playing` / `np` | Show the current song. |
+| `queue` / `q` | Show the Spotify queue. |
+| `remove <number>` | Not possible with Spotify (no API for it). The bot says so. |
+| `shuffle [on\|off]` | Toggle or set shuffle. |
+| `repeat [off\|all\|song]` / `loop` | Set repeat. With no word it cycles like the Spotify button. |
+| `join` / `rejoin` | Leave and rejoin your voice channel. Playback continues. |
+| `leave` / `disconnect` / `dc` | Pause Spotify and leave voice. |
+| `eq`, `bass`, `treble`, `volume` | Same equalizer as `main`, saved in `data\eq.json`. |
+| `status` / `spotify` | Device name, whether it is paired, what is playing, and the voice channel. |
+| `help` / `commands` | The full list. |
 
-If you are in voice in two mutual servers, the player asks you to pick one. Reply with `1`, the server name, or the server id. That question expires after `DISAMBIGUATION_TIMEOUT_SECONDS`.
+Voice-channel side chat accepts the same control commands.
 
-Replies come back in the same DM: now playing, queued, not in a voice channel, which server, and errors.
+If you are in voice in two mutual servers, the bot asks which one. Reply with the number, the server name, or the server id.
 
-## Stack
+## Tests
 
-- Node.js, TypeScript
-- [`@trickstarcandina/discordjs-selfbot`](https://github.com/trickstarcandina/discordjs-selfbot) **0.5.0** (16 November 2026), a discord.js 14.28 fork that logs in as a user and joins voice
-- [`@snazzah/davey`](https://github.com/snazzah/davey) for Discord's DAVE end-to-end voice encryption, which Discord has required since March 2026
-- `opusscript` for Opus encoding
-- Spotify Web API over HTTPS (client credentials)
-- yt-dlp for the audio file, ffmpeg for playback
-- vitest for the decision-logic tests
+```sh
+npm ci
+npm run typecheck
+npm test
+```
 
-The voice library is GPL-3.0. This project depends on it as an application.
-
-### Why this library
-
-`discord.js-selfbot-v13` (aiko-chan-ai) is archived and predates mandatory DAVE, so a login that joins voice with it is closed by Discord with `4017`. A June 2026 fork added DAVE but stayed on the v13 API. `discord.py-self` 2.1.0 (January 2026) also added DAVE and is a serious user-account library, but that PyPI release predates the March 2026 enforcement and the later voice work on its main branch had not shipped as a new release. `@trickstarcandina/discordjs-selfbot` 0.5.0 is the maintained package that documents connecting through the live DAVE handshake, including the voice-endpoint port Discord now sends.
-
-The package is pre-1.0, so `package.json` pins `0.5.0`.
-
-## Limitations
-
-- Automating the account breaks Discord's Terms of Service. The account can be disabled with no warning.
-- The library holds **one** voice connection. Queues are still per channel, but a new request in a different server moves the account. The interrupted song is put back at the front of the old queue. It does not resume until someone requests music in that channel again.
-- DAVE group encryption needs another participant before an epoch exists. The person who requested the song is already in the channel, which is the normal case. The upstream project has said audio encryption was not proven while the account sat in a channel alone. If the account joins and nobody hears it, that is the first thing to check: at least one other person has to be in the channel, and the library must actually be on 0.5.0 with `@snazzah/davey` installed. Loading the package here confirms `joinChannel` exists and DAVE protocol version is 1. It has not been connected to a live voice channel, because that needs your token.
-- YouTube blocks a lot of datacenter IPs, expires URLs, and changes its player. Playback will fail until yt-dlp is updated. There is no permanent music library; files live in the OS temp directory only while a track is playing.
-- Spotify will not resolve private playlists with client credentials, and it will not return tracks that are unavailable in `SPOTIFY_MARKET`.
-- This does not implement Google AI or spoken replies.
-
-## What you still need to provide
-
-- `DISCORD_TOKEN` for the user account
-- Optionally `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` if you want link and text lookup. Without them, the DM text is searched on YouTube as written.
-- Discord user ids of anyone else who may DM commands
-- Node 22.12+, ffmpeg, and a current yt-dlp on the machine that runs it
-- You (or the friend who sent the DM) sitting in a voice channel in a server the account shares
+The tests don't connect to Discord or Spotify. They cover the Soloist protocol and WebSocket client (with a fake socket), the daemon arguments, key handling and log redaction, the capture and audio bridge, the Spotify player logic, command parsing and the help list, request resolution, MB-7 resume rules, and the earlier allowlist, voice lookup, and equalizer tests.
 
 ## Updates
 
-The code is kept in a public GitHub repo named in `update.json` (`{"repo": "OWNER/REPO", "branch": "main"}`). `start-bot.ps1` checks the branch once at launch by asking the GitHub API for the latest commit and comparing it with `.version-installed`. If they differ it prints the commit message and date and asks `An update is available. Install it now? (Y/N)`. No answer within a minute means no.
+`update.json` points at `xvcrescent/Discord-Music-UserBot`, branch **`Spotify`**. Each launch, `start-bot.ps1` checks that branch's latest commit. If it is new, the script asks `An update is available. Install it now? (Y/N)`. An update replaces the code only. It never touches `.env`, `data\`, `tools\`, or `node_modules\`, and it reinstalls packages first when they changed. `start-bot.bat -NoUpdateCheck` skips one check, and `UPDATE_CHECK=off` turns checks off.
 
-On Y it downloads the commit zip into `tools\downloads`, runs `npm ci` in a staging folder if `package.json` or `package-lock.json` changed (if that fails nothing is touched), copies the code over the bot folder, and writes the new SHA to `.version-installed`. It never overwrites or deletes `.env`, `data\`, `tools\`, `node_modules\`, or `bot.log`. If the check or install fails it prints one line and starts the version you already have.
+## Fresh start on a new account (MB-7)
 
-`start-bot.bat -NoUpdateCheck` skips the check for one run, and `UPDATE_CHECK=off` in `.env` skips it always. `setup.ps1` writes `.version-installed` only when it can tell the commit for sure (a GitHub zip folder named `Repo-<sha>`, or a git clone); otherwise the first launch offers the latest version. `.gitignore` keeps `.env`, `data/`, `tools/`, `node_modules/`, logs, backups, token files and cookie files out of the repo.
+Saved playback (`data\resume.json`) records which Discord account saved it. If the bot logs in as a different account, it deletes that state, does not rejoin, and sends nothing. Soloist's own login (`data\soloist`) belongs to the Spotify account that paired it. To pair a different Spotify account, stop the bot, delete `data\soloist`, and pick the device again.
 
-`start-bot.ps1` also runs `tools\yt-dlp.exe -U` at launch and prints the version. `YTDLP_AUTO_UPDATE=off` stops that.
+## Limitations
 
-## Running under the supervisor
+- Automating a Discord user account breaks Discord's Terms of Service.
+- Soloist needs Premium. Builds expire after 90 days, so re-run `setup.bat`.
+- Soloist must not be redistributed, so `setup.bat` always downloads it from Spotify. `tools\` is gitignored.
+- The audio capture uses Windows process loopback, so it needs Windows 10 2004 or newer. If no audio reaches Discord, open Sound settings → your output device → Properties → Advanced, and untick "Allow applications to take exclusive control of this device".
+- Spotify has no API to remove a song from the queue or clear it. Use the Spotify app.
+- One voice connection at a time (library limit). DAVE voice encryption needs at least one other person in the channel.
 
-Start with `setsid nohup scripts/run.sh >/dev/null 2>&1 &`. It reads `data/.discord-token`, appends to `bot.log`, restarts the bot after any exit with backoff, and stops after 3 token rejections (exit 78). To restart the bot, `kill` the node child (it writes `data/resume.json` and the supervisor starts a new one). To stop everything, `kill $(cat data/supervisor.pid)`. Do not start a second copy by hand.
+## Stack
 
-The bot exits with code 75 on its own when the gateway shard is dead/zombie or voice joins keep failing with stale sessions; the supervisor brings it back and playback resumes from `data/resume.json`.
+- Node.js 22.12+ and TypeScript
+- [`@trickstarcandina/discordjs-selfbot`](https://github.com/trickstarcandina/discordjs-selfbot) 0.5.0, `@snazzah/davey` for DAVE, and `opusscript`
+- Spotify Soloist (official Spotify Connect player) through its local WebSocket API
+- `native/SoloistCapture.cs`, a WASAPI process-loopback capture helper built on the user's PC
+- Spotify Web API (optional) for search and lists
+- vitest
+
+## Running on Linux (box supervisor)
+
+`scripts/run.sh` is the supervisor used on the Linux box. It reads `data/.discord-token`, logs to `bot.log`, and restarts the bot with backoff. The capture helper is Windows-only, so Spotify audio playback is only supported on Windows.

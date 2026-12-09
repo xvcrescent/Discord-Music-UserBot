@@ -3,6 +3,9 @@ import type { ControlName } from "../types.js";
 const CONTROLS: Record<string, ControlName> = {
   skip: "skip",
   next: "skip",
+  previous: "previous",
+  prev: "previous",
+  back: "previous",
   "skip all": "stop",
   stop: "stop",
   leave: "leave",
@@ -13,6 +16,8 @@ const CONTROLS: Record<string, ControlName> = {
   pause: "pause",
   resume: "resume",
   unpause: "resume",
+  "now playing": "now",
+  np: "now",
 };
 
 export type ParsedCommand =
@@ -20,7 +25,8 @@ export type ParsedCommand =
   | { kind: "help" }
   | { kind: "bare-play" }
   | { kind: "join" }
-  | { kind: "control"; name: ControlName; positions?: number[] }
+  | { kind: "status" }
+  | { kind: "control"; name: ControlName; positions?: number[]; argument?: string }
   | { kind: "audio"; band: AudioBand; adjustment: AudioAdjustment }
   | { kind: "request"; query: string; explicitPlay: boolean };
 
@@ -43,8 +49,15 @@ export function parseDmCommand(raw: string): ParsedCommand {
   const normalized = stripped.toLowerCase();
   if (normalized === "help" || normalized === "commands") return { kind: "help" };
   if (normalized === "join" || normalized === "rejoin") return { kind: "join" };
+  if (normalized === "status" || normalized === "spotify" || normalized === "device") return { kind: "status" };
   const control = CONTROLS[normalized];
   if (control) return { kind: "control", name: control };
+  const mode = normalized.match(/^(shuffle|repeat|loop)(?:\s+(on|off|all|context|album|playlist|track|song|one|none))?$/);
+  if (mode) {
+    const name: ControlName = mode[1] === "shuffle" ? "shuffle" : "repeat";
+    if (name === "shuffle" && mode[2] && mode[2] !== "on" && mode[2] !== "off") return { kind: "request", query: stripped, explicitPlay: false };
+    return mode[2] ? { kind: "control", name, argument: mode[2] } : { kind: "control", name };
+  }
   const remove = stripped.match(/^(?:remove|rm|delete)\b([\s\S]*)$/i);
   if (remove) {
     const rest = (remove[1] ?? "").trim();

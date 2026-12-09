@@ -71,7 +71,6 @@ function Refresh-SessionPath {
     (Join-Path $env:LOCALAPPDATA "Programs\nodejs"),
     (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"),
     (Join-Path $Tools "node"),
-    (Join-Path (Join-Path $Tools "ffmpeg") "bin"),
     $Tools
   )
   foreach ($d in $known) {
@@ -82,7 +81,6 @@ function Refresh-SessionPath {
   # Local tools first so portable copies win over system ones.
   foreach ($d in @(
       (Join-Path $Tools "node"),
-      (Join-Path (Join-Path $Tools "ffmpeg") "bin"),
       $Tools
     )) {
     if (Test-IsDirectory $d) {
@@ -256,88 +254,163 @@ function Install-PortableNode {
   return $installed
 }
 
-function Find-LocalFfmpeg {
-  $bin = Join-Path (Join-Path $Tools "ffmpeg") "bin"
-  $ffmpeg = Join-Path $bin "ffmpeg.exe"
-  $ffprobe = Join-Path $bin "ffprobe.exe"
-  $ffmpegOk = Test-Path -LiteralPath $ffmpeg -PathType Leaf
-  $ffprobeOk = Test-Path -LiteralPath $ffprobe -PathType Leaf
-  return @{
-    Bin = $bin
-    Ffmpeg = $(if ($ffmpegOk) { $ffmpeg } else { $null })
-    Ffprobe = $(if ($ffprobeOk) { $ffprobe } else { $null })
-  }
-}
+$SoloistZipUrl = "https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64.zip"
+$SoloistDir = Join-Path $Tools "soloist"
+$SoloistExe = Join-Path $SoloistDir "soloist.exe"
+$CaptureExe = Join-Path $Tools "soloist-capture.exe"
+$CaptureSource = Join-Path (Join-Path $Root "native") "SoloistCapture.cs"
+# Soloist builds stop working 90 days after they are built. Fetch a new one well before that.
+$SoloistRefreshDays = 60
 
-function Install-PortableFfmpeg {
-  Ensure-Directory $Downloads
-  $arch = Get-CpuArch
-  $candidates = @()
-  if ($arch -eq "arm64") {
-    $candidates += @{ Url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip"; File = "ffmpeg-master-latest-winarm64-gpl.zip" }
-    $candidates += @{ Url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"; File = "ffmpeg-release-essentials.zip" }
-  } else {
-    $candidates += @{ Url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"; File = "ffmpeg-release-essentials.zip" }
-    $candidates += @{ Url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"; File = "ffmpeg-master-latest-win64-gpl.zip" }
-  }
-  $zipPath = $null
-  $lastError = $null
-  foreach ($c in $candidates) {
-    try {
-      $dest = Join-Path $Downloads $c.File
-      Get-CachedFile $c.Url $dest | Out-Null
-      $zipPath = $dest
-      break
-    } catch {
-      $lastError = $_
-      Write-Info "Download failed: $($c.Url)"
+function Get-SoloistBuildDate([string]$Exe) {
+  $ErrorActionPreference = "Continue"
+  if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $null }
+  try {
+    $text = (& $Exe --version 2>&1 | Out-String)
+    if ($text -match '\((\d{8})\)') {
+      return [datetime]::ParseExact($Matches[1], "yyyyMMdd", [System.Globalization.CultureInfo]::InvariantCulture)
     }
-  }
-  if (-not $zipPath) {
-    if ($lastError) { throw $lastError }
-    throw "Could not download an ffmpeg build."
-  }
-  $extract = Join-Path $Downloads "ffmpeg-extract"
-  if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
-  Ensure-Directory $extract
-  Write-Info "Extracting ffmpeg into tools\ffmpeg\bin"
-  Expand-Archive -LiteralPath $zipPath -DestinationPath $extract -Force
-  $ffmpegExe = Get-ChildItem -LiteralPath $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
-  if (-not $ffmpegExe) { throw "The ffmpeg zip did not contain ffmpeg.exe." }
-  $sourceBin = $ffmpegExe.Directory.FullName
-  $destBin = Join-Path (Join-Path $Tools "ffmpeg") "bin"
-  Ensure-Directory $destBin
-  foreach ($name in @("ffmpeg.exe", "ffprobe.exe", "ffplay.exe")) {
-    $src = Join-Path $sourceBin $name
-    if (Test-Path -LiteralPath $src) {
-      Copy-Item -LiteralPath $src -Destination (Join-Path $destBin $name) -Force
-    }
-  }
-  Remove-Item -LiteralPath $extract -Recurse -Force
-  $ffmpegDest = Join-Path $destBin "ffmpeg.exe"
-  $ffprobeDest = Join-Path $destBin "ffprobe.exe"
-  if (-not (Test-Path -LiteralPath $ffmpegDest) -or -not (Test-Path -LiteralPath $ffprobeDest)) {
-    throw "ffmpeg extract finished but tools\ffmpeg\bin is missing ffmpeg.exe or ffprobe.exe."
-  }
-  Refresh-SessionPath
-  return $destBin
-}
-
-function Get-LocalYtDlp {
-  $p = Join-Path $Tools "yt-dlp.exe"
-  if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+  } catch {}
   return $null
 }
 
-function Install-PortableYtDlp {
-  Ensure-Directory $Tools
-  $dest = Join-Path $Tools "yt-dlp.exe"
-  $cached = Join-Path $Downloads "yt-dlp.exe"
+function Get-SoloistVersionText([string]$Exe) {
+  $ErrorActionPreference = "Continue"
+  try {
+    $text = (& $Exe --version 2>&1 | Select-Object -First 1 | Out-String).Trim()
+    if ($text -match '^(soloist \S+)') { return $Matches[1] }
+    return $text
+  } catch {
+    return ""
+  }
+}
+
+function Stop-FolderProcess([string]$Name, [string]$Under) {
+  try {
+    $procs = @(Get-Process -Name $Name -ErrorAction SilentlyContinue)
+    foreach ($p in $procs) {
+      $path = $null
+      try { $path = $p.Path } catch {}
+      if ($path -and $path.StartsWith($Under, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      }
+    }
+  } catch {}
+}
+
+function Install-Soloist {
+  # Always fetched from Spotify's own download link. The binary is not shipped in this repo.
   Ensure-Directory $Downloads
-  Get-CachedFile "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" $cached | Out-Null
-  Copy-Item -LiteralPath $cached -Destination $dest -Force
-  Refresh-SessionPath
-  return $dest
+  $zipPath = Join-Path $Downloads "soloist_release_windows_x86_64.zip"
+  if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+  Get-CachedFile $SoloistZipUrl $zipPath | Out-Null
+  $extract = Join-Path $Downloads "soloist-extract"
+  if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
+  Ensure-Directory $extract
+  Write-Info "Extracting Spotify Soloist into tools\soloist"
+  Expand-Archive -LiteralPath $zipPath -DestinationPath $extract -Force
+  $exe = Get-ChildItem -LiteralPath $extract -Recurse -Filter "soloist.exe" | Select-Object -First 1
+  if (-not $exe) { throw "The Soloist zip did not contain soloist.exe." }
+  Stop-FolderProcess "soloist" $Tools
+  Stop-FolderProcess "soloist-capture" $Tools
+  Ensure-Directory $SoloistDir
+  foreach ($item in (Get-ChildItem -LiteralPath $exe.Directory.FullName -Force)) {
+    Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $SoloistDir $item.Name) -Recurse -Force
+  }
+  Remove-Item -LiteralPath $extract -Recurse -Force
+  Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+  if (-not (Test-Path -LiteralPath $SoloistExe -PathType Leaf)) { throw "Soloist extract finished but tools\soloist\soloist.exe is missing." }
+  return $SoloistExe
+}
+
+function Get-CscPath {
+  $candidates = @(
+    (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    (Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+  )
+  foreach ($c in $candidates) {
+    if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c }
+  }
+  return $null
+}
+
+function Build-CaptureHelper {
+  $csc = Get-CscPath
+  if (-not $csc) { throw "The C# compiler that comes with Windows (.NET Framework 4) was not found." }
+  if (-not (Test-Path -LiteralPath $CaptureSource -PathType Leaf)) { throw "native\SoloistCapture.cs is missing." }
+  Ensure-Directory $Tools
+  Stop-FolderProcess "soloist-capture" $Tools
+  $platform = "/platform:x64"
+  if ($csc -notmatch 'Framework64') { $platform = "/platform:anycpu" }
+  Write-Info "Building tools\soloist-capture.exe with $csc"
+  $ErrorActionPreference = "Continue"
+  $output = & $csc /nologo /optimize+ $platform "/out:$CaptureExe" $CaptureSource 2>&1
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $CaptureExe -PathType Leaf)) {
+    $text = ($output | Out-String).Trim()
+    if ($text.Length -gt 400) { $text = $text.Substring(0, 400) }
+    throw "Building the capture helper failed: $text"
+  }
+  return $CaptureExe
+}
+
+function Test-CaptureHelperFresh {
+  if (-not (Test-Path -LiteralPath $CaptureExe -PathType Leaf)) { return $false }
+  if (-not (Test-Path -LiteralPath $CaptureSource -PathType Leaf)) { return $true }
+  return ((Get-Item -LiteralPath $CaptureExe).LastWriteTimeUtc -ge (Get-Item -LiteralPath $CaptureSource).LastWriteTimeUtc)
+}
+
+function Invoke-CaptureSelfTest {
+  $ErrorActionPreference = "Continue"
+  $text = ""
+  $code = 1
+  try {
+    $text = (& $CaptureExe --self-test 2>&1 | Out-String).Trim()
+    $code = $LASTEXITCODE
+  } catch {
+    $text = $_.Exception.Message
+  }
+  return @{ Code = $code; Text = $text }
+}
+
+function Read-EnvValue([string]$Path, [string]$Name) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
+  foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+    if ($line -match ('^\s*' + [regex]::Escape($Name) + '\s*=(.*)$')) {
+      return $Matches[1].Trim().Trim('"').Trim("'")
+    }
+  }
+  return ""
+}
+
+function Set-EnvValue([string]$Path, [string]$Name, [string]$Value) {
+  $lines = New-Object System.Collections.Generic.List[string]
+  $found = $false
+  if (Test-Path -LiteralPath $Path -PathType Leaf) {
+    foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+      if ($line -match ('^\s*' + [regex]::Escape($Name) + '\s*=')) {
+        if (-not $found) { [void]$lines.Add("$Name=$Value") }
+        $found = $true
+      } else {
+        [void]$lines.Add($line)
+      }
+    }
+  }
+  if (-not $found) { [void]$lines.Add("$Name=$Value") }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText($Path, ([string]::Join("`r`n", $lines) + "`r`n"), $utf8)
+}
+
+function Read-SecretLine([string]$Prompt) {
+  $secure = Read-Host $Prompt -AsSecureString
+  $plain = $null
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+  try {
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+  } finally {
+    if ($bstr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+  }
+  if ($plain) { $plain = $plain.Trim() }
+  return $plain
 }
 
 function Test-NodeModulesFresh {
@@ -383,9 +456,10 @@ Write-Host "============================================"
 Write-Host " Discord Self Music Bot - setup"
 Write-Host "============================================"
 Write-Host ""
-Write-Host "This installer puts Node.js, ffmpeg, and yt-dlp in the tools folder"
-Write-Host "inside this directory. It does not need admin rights and does not"
-Write-Host "change system-wide installs."
+Write-Host "This installer puts Node.js and Spotify Soloist (Spotify's official"
+Write-Host "Spotify Connect player) in the tools folder inside this directory, and"
+Write-Host "builds a small audio capture helper. It does not need admin rights and"
+Write-Host "does not change system-wide installs."
 Write-Host ""
 
 Refresh-SessionPath
@@ -436,92 +510,67 @@ if ($localNode -and $localMajor -ge 22) {
 
 Refresh-SessionPath
 
-# ffmpeg + ffprobe
-$localAv = Find-LocalFfmpeg
-$systemFfmpeg = Find-OnPathOrKnown @("ffmpeg.exe") $null
-$systemFfprobe = Find-OnPathOrKnown @("ffprobe.exe") $null
-# Do not treat the just-found local paths as "system" if they are under tools\
-if ($systemFfmpeg -and $systemFfmpeg.StartsWith($Tools, [System.StringComparison]::OrdinalIgnoreCase)) { $systemFfmpeg = $null }
-if ($systemFfprobe -and $systemFfprobe.StartsWith($Tools, [System.StringComparison]::OrdinalIgnoreCase)) { $systemFfprobe = $null }
-
-if ($localAv.Ffmpeg -and $localAv.Ffprobe) {
-  Add-Result "ffmpeg" "OK" (RelPath $localAv.Ffmpeg)
-  Add-Result "ffprobe" "OK" (RelPath $localAv.Ffprobe)
+# Spotify Soloist
+$soloistDate = Get-SoloistBuildDate $SoloistExe
+$soloistAge = $null
+if ($soloistDate) { $soloistAge = [int]((Get-Date).Date - $soloistDate.Date).TotalDays }
+if ($soloistDate -and $soloistAge -lt $SoloistRefreshDays) {
+  Add-Result "Soloist" "OK" ("{0} {1} (built {2:yyyy-MM-dd})" -f (RelPath $SoloistExe), (Get-SoloistVersionText $SoloistExe), $soloistDate)
 } else {
-  $hasSystemAv = ($systemFfmpeg -and $systemFfprobe)
-  if ($hasSystemAv) {
-    $q = "ffmpeg and ffprobe are on PATH, but not in tools\ffmpeg\bin. Download a portable copy so this folder is self-contained?"
+  if (-not (Test-Path -LiteralPath $SoloistExe -PathType Leaf)) {
+    $q = "Spotify Soloist was not found. Download it from Spotify (soloist-builds.spotifycdn.com) into tools\soloist now?"
+  } elseif ($soloistDate) {
+    $q = "Your Spotify Soloist build is $soloistAge days old (builds stop working after 90 days). Download the newest build now?"
   } else {
-    $q = "ffmpeg and ffprobe were not found. Download a portable copy into tools\ffmpeg\bin now?"
+    $q = "tools\soloist\soloist.exe did not report a build date (it may have expired). Download the newest build now?"
   }
-  $did = $false
   if (Confirm-Action $q) {
     try {
-      $bin = Install-PortableFfmpeg
-      Add-Result "ffmpeg" "INSTALLED" (RelPath (Join-Path $bin "ffmpeg.exe"))
-      Add-Result "ffprobe" "INSTALLED" (RelPath (Join-Path $bin "ffprobe.exe"))
-      $did = $true
+      $installed = Install-Soloist
+      $newDate = Get-SoloistBuildDate $installed
+      $detail = "{0} {1}" -f (RelPath $installed), (Get-SoloistVersionText $installed)
+      if ($newDate) { $detail = "{0} (built {1:yyyy-MM-dd})" -f $detail, $newDate }
+      Add-Result "Soloist" "INSTALLED" $detail
     } catch {
-      Write-Info "ffmpeg download failed: $($_.Exception.Message)"
-      if ($hasSystemAv) {
-        Add-Result "ffmpeg" "OK" ("download failed; using PATH {0}" -f $systemFfmpeg)
-        Add-Result "ffprobe" "OK" ("download failed; using PATH {0}" -f $systemFfprobe)
-        $did = $true
+      Write-Info "Soloist download failed: $($_.Exception.Message)"
+      if (Test-Path -LiteralPath $SoloistExe -PathType Leaf) {
+        Add-Result "Soloist" "OLD" "Download failed; keeping the current build. Close the bot and run setup.bat again."
       } else {
-        Add-Result "ffmpeg" "MISSING" $_.Exception.Message
-        Add-Result "ffprobe" "MISSING" "Needs ffmpeg. Re-run setup.bat to download it."
-        $did = $true
+        Add-Result "Soloist" "MISSING" $_.Exception.Message
       }
     }
-  }
-  if (-not $did) {
-    if ($hasSystemAv) {
-      Add-Result "ffmpeg" "OK" ("system PATH {0}" -f $systemFfmpeg)
-      Add-Result "ffprobe" "OK" ("system PATH {0}" -f $systemFfprobe)
-    } else {
-      Add-Result "ffmpeg" "MISSING" "Not installed. Re-run setup.bat and choose Y to download it."
-      Add-Result "ffprobe" "MISSING" "Not installed. Re-run setup.bat and choose Y to download it."
-    }
+  } elseif (Test-Path -LiteralPath $SoloistExe -PathType Leaf) {
+    Add-Result "Soloist" "OLD" "Kept the current build. Run setup.bat again before it expires."
+  } else {
+    Add-Result "Soloist" "MISSING" "Not installed. Re-run setup.bat and choose Y to download it."
   }
 }
 
-Refresh-SessionPath
-
-# yt-dlp
-$localYt = Get-LocalYtDlp
-if ($localYt) {
-  Add-Result "yt-dlp" "OK" (RelPath $localYt)
+# Audio capture helper (sends only Soloist's sound to Discord)
+$winBuild = 0
+try { $winBuild = [Environment]::OSVersion.Version.Build } catch {}
+if ($winBuild -gt 0 -and $winBuild -lt 19041) {
+  Add-Result "Audio capture" "MISSING" "Windows 10 version 2004 (build 19041) or newer is required. This PC is build $winBuild."
 } else {
-  $systemYt = Find-OnPathOrKnown @("yt-dlp.exe", "yt-dlp") $null
-  if ($systemYt -and $systemYt.StartsWith($Tools, [System.StringComparison]::OrdinalIgnoreCase)) { $systemYt = $null }
-  $hasSystemYt = [bool]$systemYt
-  if ($hasSystemYt) {
-    $q = "yt-dlp is on PATH, but not in tools\. Download a portable copy so this folder is self-contained?"
+  $built = $false
+  if (Test-CaptureHelperFresh) {
+    $built = $true
   } else {
-    $q = "yt-dlp was not found. Download yt-dlp.exe into tools\ now?"
-  }
-  $did = $false
-  if (Confirm-Action $q) {
     try {
-      $installed = Install-PortableYtDlp
-      Add-Result "yt-dlp" "INSTALLED" (RelPath $installed)
-      $did = $true
+      Build-CaptureHelper | Out-Null
+      $built = $true
     } catch {
-      Write-Info "yt-dlp download failed: $($_.Exception.Message)"
-      if ($hasSystemYt) {
-        Add-Result "yt-dlp" "OK" ("download failed; using PATH {0}" -f $systemYt)
-        $did = $true
-      } else {
-        Add-Result "yt-dlp" "MISSING" $_.Exception.Message
-        $did = $true
-      }
+      Add-Result "Audio capture" "MISSING" $_.Exception.Message
     }
   }
-  if (-not $did) {
-    if ($hasSystemYt) {
-      Add-Result "yt-dlp" "OK" ("system PATH {0}" -f $systemYt)
+  if ($built) {
+    $selfTest = Invoke-CaptureSelfTest
+    $testOut = [string]$selfTest.Text
+    if ($selfTest.Code -eq 0) {
+      Add-Result "Audio capture" "OK" (RelPath $CaptureExe)
     } else {
-      Add-Result "yt-dlp" "MISSING" "Not installed. Re-run setup.bat and choose Y to download it."
+      if ($testOut.Length -gt 200) { $testOut = $testOut.Substring(0, 200) }
+      Add-Result "Audio capture" "MISSING" ("Self-test failed: " + $testOut)
     }
   }
 }
@@ -608,10 +657,33 @@ if (Test-Path -LiteralPath $envPath -PathType Leaf) {
   Add-Result ".env" "OK" "present"
 } elseif (Test-Path -LiteralPath $examplePath -PathType Leaf) {
   Copy-Item -LiteralPath $examplePath -Destination $envPath
-  Add-Result ".env" "CREATED" "Copied from .env.example. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET if you want Spotify lookup."
-  Write-Info "Created .env from .env.example. Fill in Spotify keys if you want Liked Songs / Spotify search."
+  Add-Result ".env" "CREATED" "Copied from .env.example. SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET are optional (search by name, Liked Songs)."
+  Write-Info "Created .env from .env.example."
 } else {
   Add-Result ".env" "MISSING" ".env and .env.example were not found."
+}
+
+# Spotify Soloist API key (never shown on screen or written anywhere except .env)
+if (Test-Path -LiteralPath $envPath -PathType Leaf) {
+  $soloistKey = Read-EnvValue $envPath "SPOTIFY_SOLOIST_API_KEY"
+  if ($soloistKey) {
+    Add-Result "Soloist key" "OK" "SPOTIFY_SOLOIST_API_KEY is set in .env"
+  } elseif ($script:AutoYes) {
+    Add-Result "Soloist key" "MISSING" "Put your key in .env as SPOTIFY_SOLOIST_API_KEY=, or re-run setup.bat (without /y) to paste it."
+  } else {
+    Write-Host ""
+    Write-Host "A Spotify Soloist API key is required (it starts with spak_). Create one in the"
+    Write-Host "Spotify for Developers dashboard with your Premium account. It will not be shown on screen."
+    $plainKey = Read-SecretLine "Soloist API key"
+    if ([string]::IsNullOrWhiteSpace($plainKey)) {
+      Add-Result "Soloist key" "MISSING" "No key was entered."
+    } else {
+      if (-not $plainKey.StartsWith("spak_")) { Write-Info "That key does not start with spak_. Saving it anyway." }
+      Set-EnvValue $envPath "SPOTIFY_SOLOIST_API_KEY" $plainKey
+      $plainKey = $null
+      Add-Result "Soloist key" "CREATED" "Saved to .env"
+    }
+  }
 }
 
 # Discord token
@@ -671,14 +743,15 @@ Write-Host ""
 $missing = @($script:Results | Where-Object { $_.Status -eq "MISSING" })
 $criticalNames = @("Node.js", "npm packages", "Discord token")
 $criticalMissing = @($missing | Where-Object { $criticalNames -contains $_.Name })
-$mediaMissing = @($missing | Where-Object { @("ffmpeg", "ffprobe", "yt-dlp") -contains $_.Name })
+$mediaMissing = @($missing | Where-Object { @("Soloist", "Soloist key", "Audio capture") -contains $_.Name })
 
 $start = $false
 if ($criticalMissing.Count -gt 0) {
   Write-Host "Setup is not complete. Fix the MISSING items above and run setup.bat again."
 } else {
   if ($mediaMissing.Count -gt 0) {
-    Write-Host "The bot can start, but audio will fail until ffmpeg/ffprobe/yt-dlp are installed."
+    Write-Host "The bot can start, but Spotify playback will not work until Soloist, the Soloist key,"
+    Write-Host "and the audio capture helper are all OK."
   }
   if (Confirm-Action "Start the bot now?") {
     $start = $true

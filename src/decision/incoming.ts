@@ -42,11 +42,13 @@ export type Decision =
   | { type: "ignore"; nextPending: PendingChoice | null }
   | { type: "reply"; text: string; nextPending: PendingChoice | null }
   | { type: "ask"; text: string; nextPending: PendingChoice }
+  | { type: "status"; nextPending: PendingChoice | null }
   | {
       type: "control";
       name: ControlName;
       channelKey: string;
       positions?: number[];
+      argument?: string;
       nextPending: PendingChoice | null;
     }
   | {
@@ -128,6 +130,7 @@ export function decideIncoming(input: DecideInput): Decision {
   const parsed = parseDmCommand(input.text);
   if (parsed.kind === "empty") return { type: "ignore", nextPending: pending };
   if (parsed.kind === "help") return { type: "reply", text: HELP_TEXT, nextPending: pending };
+  if (parsed.kind === "status") return { type: "status", nextPending: pending };
   if (parsed.kind === "audio") {
     return {
       type: "audio",
@@ -139,7 +142,7 @@ export function decideIncoming(input: DecideInput): Decision {
   if (parsed.kind === "bare-play") {
     return {
       type: "reply",
-      text: "Send a song name or a Spotify link after play.",
+      text: "Send a song name or a Spotify link after play. Send resume to continue what Spotify was playing.",
       nextPending: pending,
     };
   }
@@ -152,6 +155,7 @@ export function decideIncoming(input: DecideInput): Decision {
         name: parsed.name,
         channelKey: channelKey(forced),
         positions: parsed.positions,
+        argument: parsed.argument,
         nextPending: null,
       };
     }
@@ -173,6 +177,7 @@ export function decideIncoming(input: DecideInput): Decision {
           kind: "control",
           control: parsed.name,
           positions: parsed.positions,
+          argument: parsed.argument,
           presences: target.presences,
           createdAt: input.now,
         },
@@ -183,6 +188,7 @@ export function decideIncoming(input: DecideInput): Decision {
       name: parsed.name,
       channelKey: target.channelKey,
       positions: parsed.positions,
+      argument: parsed.argument,
       nextPending: pending?.kind === "request" ? pending : null,
     };
   }
@@ -206,6 +212,7 @@ export function decideIncoming(input: DecideInput): Decision {
           name: pending.control,
           channelKey: channelKey(choice.presence),
           positions: pending.positions,
+          argument: pending.argument,
           nextPending: null,
         };
       }

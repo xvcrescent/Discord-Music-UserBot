@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readEmbeddedPlaylist } from "../src/spotify/embedPlaylist.js";
 import { SpotifyMetadata } from "../src/spotify/client.js";
 
-function embedHtml(tracks: Array<{ title: string; subtitle: string }>): string {
+function embedHtml(tracks: Array<{ title: string; subtitle: string; uri?: string }>): string {
   const payload = {
     props: {
       pageProps: {
@@ -23,13 +23,13 @@ function embedHtml(tracks: Array<{ title: string; subtitle: string }>): string {
 describe("Spotify playlist embed fallback", () => {
   it("reads titles and artists from the public embed page", async () => {
     const fetchImpl = vi.fn(async () => new Response(embedHtml([
-      { title: "Babydoll", subtitle: "Jamie Miller" },
+      { title: "Babydoll", subtitle: "Jamie Miller", uri: "spotify:track:baby1" },
       { title: "BbY WOW", subtitle: "KAROL G,\u00a0Judeline" },
     ])));
     const result = await readEmbeddedPlaylist("pl1", 50, fetchImpl as typeof fetch);
     expect(result?.tracks).toEqual([
-      { title: "Babydoll", artist: "Jamie Miller", searchQuery: "Jamie Miller - Babydoll" },
-      { title: "BbY WOW", artist: "KAROL G, Judeline", searchQuery: "KAROL G, Judeline - BbY WOW" },
+      { title: "Babydoll", artist: "Jamie Miller", uri: "spotify:track:baby1" },
+      { title: "BbY WOW", artist: "KAROL G, Judeline", uri: "" },
     ]);
   });
 
@@ -54,7 +54,7 @@ describe("Spotify playlist embed fallback", () => {
     });
     const result = await api.resolve({ kind: "playlist", id: "pl123" });
     expect(result.tracks).toEqual([
-      { title: "Song", artist: "Artist", searchQuery: "Artist - Song" },
+      { title: "Song", artist: "Artist", uri: "" },
     ]);
   });
 });

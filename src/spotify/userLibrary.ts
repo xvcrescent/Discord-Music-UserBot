@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { SpotifyTrack } from "./client.js";
+import { trackUri, type SpotifyTrack } from "./client.js";
 
 export const SPOTIFY_USER_SCOPES = "user-library-read playlist-read-private";
 export const SPOTIFY_REDIRECT_URI = "http://127.0.0.1:3000";
@@ -200,7 +200,7 @@ function toSpotifyTrack(raw: Record<string, unknown>): SpotifyTrack | null {
         .filter((name) => name.length > 0)
     : [];
   const artist = artists.join(", ");
-  return { title, artist, searchQuery: artist ? `${artist} - ${title}` : title };
+  return { title, artist, uri: trackUri(raw) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -12,34 +12,37 @@ export interface CommandCategory {
 }
 
 /**
- * Single list behind the DM help reply and the Discord profile bio.
- * When a command is added, add it here so both stay in sync.
+ * Single list behind the DM help reply. New commands go here, never in the profile bio.
  */
 export const COMMAND_CATEGORIES: CommandCategory[] = [
   {
     name: "Playback",
     commands: [
-      { usage: "play <song>", description: "Play a song. Sending the song name alone does the same." },
+      { usage: "play <song>", description: "Play a song on Spotify. Sending the song name or a Spotify link alone does the same." },
       { usage: "liked songs", description: "Play your Spotify Liked Songs." },
       { usage: "skip", aliases: ["next"], description: "Skip the current song." },
+      { usage: "previous", aliases: ["prev", "back"], description: "Go back to the previous song." },
       { usage: "pause", description: "Pause playback." },
       { usage: "resume", aliases: ["unpause"], description: "Resume playback." },
-      { usage: "stop", description: "Stop playback and clear the queue." },
-      { usage: "skip all", description: "Skip the current song and clear the queue." },
+      { usage: "stop", description: "Stop playback (Spotify keeps its queue)." },
+      { usage: "skip all", description: "Stop playback (clear the queue in the Spotify app)." },
+      { usage: "now playing", aliases: ["np"], description: "Show the current song." },
     ],
   },
   {
     name: "Queue",
     commands: [
-      { usage: "queue", aliases: ["q"], description: "List the queue." },
-      { usage: "remove <number>", aliases: ["rm", "delete"], description: "Remove songs by their queue numbers." },
+      { usage: "queue", aliases: ["q"], description: "List the Spotify queue." },
+      { usage: "remove <number>", aliases: ["rm", "delete"], description: "Not available with Spotify; remove songs in the Spotify app." },
+      { usage: "shuffle [on|off]", description: "Turn shuffle on or off." },
+      { usage: "repeat [off|all|song]", aliases: ["loop"], description: "Set repeat." },
     ],
   },
   {
     name: "Voice",
     commands: [
       { usage: "join", aliases: ["rejoin"], description: "Leave and join your voice channel, keeping the current song and queue." },
-      { usage: "leave", aliases: ["disconnect", "dc"], description: "Leave the voice channel." },
+      { usage: "leave", aliases: ["disconnect", "dc"], description: "Leave the voice channel and pause Spotify." },
     ],
   },
   {
@@ -49,6 +52,12 @@ export const COMMAND_CATEGORIES: CommandCategory[] = [
       { usage: "bass", description: "Set bass from -10 to +10 dB." },
       { usage: "treble", description: "Set treble from -10 to +10 dB." },
       { usage: "volume", aliases: ["vol"], description: "Set volume from 0 to 100." },
+    ],
+  },
+  {
+    name: "Spotify",
+    commands: [
+      { usage: "status", aliases: ["spotify"], description: "Show the Spotify device, whether it is paired, and what is playing." },
     ],
   },
   {
@@ -64,7 +73,7 @@ function commandLabel(command: CommandEntry): string {
 
 export function formatHelpText(): string {
   const lines = [
-    "Send a song name, or a Spotify or YouTube link, while you are in a voice channel.",
+    "Send a song name or a Spotify link while you are in a voice channel, or pick this bot in the Spotify app's device list.",
   ];
   for (const category of COMMAND_CATEGORIES) {
     lines.push("");
@@ -74,12 +83,4 @@ export function formatHelpText(): string {
     }
   }
   return lines.join("\n");
-}
-
-export function formatBioText(): string {
-  const blocks = COMMAND_CATEGORIES.map((category) => {
-    const lines = category.commands.map((command) => `• \`${command.usage}\``);
-    return `**${category.name}**\n${lines.join("\n")}`;
-  });
-  return blocks.join("\n\n");
 }

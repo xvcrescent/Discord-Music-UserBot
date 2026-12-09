@@ -10,13 +10,12 @@ export function isVoiceChatChannelType(type: unknown): boolean {
   return (typeof type === "number" || typeof type === "string") && VOICE_TYPES.has(type);
 }
 
-const YOUTUBE_LINK = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\/\S+$/i;
 const SPOTIFY_LINK = /^https?:\/\/open\.spotify\.com\/\S+$/i;
 
 /**
  * Should a message in a voice channel's side chat be handled as a bot command?
  * Shared chats carry normal conversation, so bare text is never a song:
- * only known commands, "play <song>", and messages that are just a Spotify or YouTube link.
+ * only known commands, "play <song>", and messages that are just a Spotify link.
  */
 export function isSideChatCommand(raw: string): boolean {
   const parsed = parseDmCommand(raw);
@@ -25,6 +24,7 @@ export function isSideChatCommand(raw: string): boolean {
     case "control":
     case "audio":
     case "join":
+    case "status":
       return true;
     case "empty":
     case "bare-play":
@@ -34,7 +34,6 @@ export function isSideChatCommand(raw: string): boolean {
       const text = parsed.query.trim();
       if (isLikedSongsQuery(text)) return true;
       if (/\s/.test(text)) return false;
-      if (YOUTUBE_LINK.test(text)) return true;
       if (SPOTIFY_LINK.test(text) && detectSpotifyTarget(text)) return true;
       return /^spotify:(track|album|playlist):[A-Za-z0-9]+$/i.test(text);
     }

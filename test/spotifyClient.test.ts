@@ -20,7 +20,7 @@ function client(fetchImpl: typeof fetch) {
 }
 
 describe("Spotify metadata client", () => {
-  it("searches a plain-text request into title and artist and does not ask for audio", async () => {
+  it("searches a plain-text request into a track URI and does not ask for audio", async () => {
     const fetchImpl = vi.fn(async (url: string | URL | Request) => {
       const href = String(url);
       if (href.startsWith("https://accounts.spotify.com/api/token")) {
@@ -28,7 +28,7 @@ describe("Spotify metadata client", () => {
       }
       if (href.startsWith("https://api.spotify.com/v1/search")) {
         return jsonResponse({
-          tracks: { items: [{ name: "Creep", type: "track", artists: [{ name: "Radiohead" }] }] },
+          tracks: { items: [{ id: "creep1", name: "Creep", type: "track", artists: [{ name: "Radiohead" }] }] },
         });
       }
       throw new Error(`unexpected ${href}`);
@@ -38,7 +38,7 @@ describe("Spotify metadata client", () => {
     expect(track).toEqual({
       title: "Creep",
       artist: "Radiohead",
-      searchQuery: "Radiohead - Creep",
+      uri: "spotify:track:creep1",
     });
     const urls = fetchImpl.mock.calls.map((call) => String(call[0]));
     expect(urls.every((url) => url.startsWith("https://accounts.spotify.com/") || url.startsWith("https://api.spotify.com/v1/"))).toBe(true);
@@ -92,7 +92,7 @@ describe("Spotify metadata client", () => {
         return jsonResponse({
           artists: [{ name: "Radiohead" }],
           tracks: {
-            items: [{ name: "Airbag", type: "track", artists: [] }],
+            items: [{ name: "Airbag", type: "track", uri: "spotify:track:air1", artists: [] }],
             next: "https://api.spotify.com/v1/albums/alb1/tracks?offset=1",
             total: 2,
           },
@@ -100,7 +100,7 @@ describe("Spotify metadata client", () => {
       }
       if (href.startsWith("https://api.spotify.com/v1/albums/alb1/tracks")) {
         return jsonResponse({
-          items: [{ name: "Paranoid Android", type: "track", artists: [{ name: "Radiohead" }] }],
+          items: [{ id: "pa1", name: "Paranoid Android", type: "track", artists: [{ name: "Radiohead" }] }],
           next: null,
         });
       }
@@ -108,8 +108,8 @@ describe("Spotify metadata client", () => {
     });
     const result = await client(fetchImpl as typeof fetch).resolve({ kind: "album", id: "alb1" });
     expect(result.tracks).toEqual([
-      { title: "Airbag", artist: "Radiohead", searchQuery: "Radiohead - Airbag" },
-      { title: "Paranoid Android", artist: "Radiohead", searchQuery: "Radiohead - Paranoid Android" },
+      { title: "Airbag", artist: "Radiohead", uri: "spotify:track:air1" },
+      { title: "Paranoid Android", artist: "Radiohead", uri: "spotify:track:pa1" },
     ]);
     expect(result.truncated).toBe(false);
   });

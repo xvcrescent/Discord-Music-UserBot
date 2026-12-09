@@ -1,73 +1,100 @@
-Discord Self Music Bot - Windows setup
-======================================
+Discord Music UserBot (Spotify branch) - Windows setup
+=====================================================
 
-IMPORTANT: Stop the copy running on the cloud computer before you start this
-one. The same Discord account in two places at once will fight over the voice
-connection, and music will cut out or jump around.
+IMPORTANT: Stop any other copy of this bot (including the one on the cloud
+computer or the main/YouTube folder) before you start this one. The same
+Discord account in two places at once will fight over the voice connection.
+
+You need:
+  - Windows 10 version 2004 or newer, or Windows 11 (64-bit)
+  - Spotify Premium
+  - Your Spotify Soloist API key (starts with spak_). Create it in the
+    Spotify for Developers dashboard (developer.spotify.com/dashboard) while
+    logged in with your Premium account. Keep it private.
+  - Your Discord user token
 
 First time, or on a new machine:
   Double-click setup.bat
 
-That is the only setup step. setup.bat looks for Node.js 22+, ffmpeg,
-ffprobe, yt-dlp, npm packages, .env, and your Discord token. If something is
-missing, it asks (Y/N) and downloads a portable copy into the tools folder
-inside this directory. No admin prompt, and nothing is installed system-wide.
+setup.bat checks for and, after asking (Y/N), sets up:
+  - Node.js 22+ (portable copy in tools\node) and the npm packages
+  - Spotify Soloist, downloaded from Spotify (soloist-builds.spotifycdn.com)
+    into tools\soloist
+  - tools\soloist-capture.exe, a small audio helper built on this PC with the
+    C# compiler that comes with Windows. It records only Soloist's sound.
+  - .env (copied from .env.example)
+  - your Soloist API key (saved in .env, not shown on screen)
+  - your Discord token (saved in data\.discord-token, not shown on screen)
 
-If this folder already has a token and a .env, setup can reuse them. If the
-token file is empty, setup will ask you to paste a token (it is not shown
-on screen) and will save it to:
+No admin prompt, and nothing is installed system-wide.
 
-  data\.discord-token
-
-Treat that token like a password. Do not email or upload this folder.
-
-After setup finishes, start the bot with start-bot.bat (setup can also
-launch it for you). A window stays open while the bot runs. The same output
-is written to bot.log in this folder.
+Then:
+  1. Double-click start-bot.bat. A window stays open while the bot runs, and
+     the same output goes to bot.log.
+  2. On your phone or PC (on the same Wi-Fi/network as this PC), open
+     Spotify, tap the devices button, and pick "Discord Music Bot".
+     You only need to do this once. After that the login is remembered in
+     data\soloist.
+  3. Join a voice channel and play something in Spotify on that device, or
+     DM the bot a song name or Spotify link. Send "help" for every command.
 
 To stop the bot, close that window or press Ctrl+C in it.
 
-To set this up without prompts, run:
+Keep Soloist fresh
+------------------
+Spotify Soloist builds stop working 90 days after they are built. Run
+setup.bat again every month or two. It downloads a new build when yours is
+60 days old. If a build expires, the bot window tells you to run setup.bat.
 
-  setup.bat -Yes
+Optional settings in .env
+-------------------------
+  SOLOIST_DEVICE_NAME    the name shown in Spotify's device list
+  SOLOIST_AUDIO_DEVICE   play Soloist on a different output so it is not
+                         heard from your speakers. List the IDs with:
+                           tools\soloist-capture.exe --list-devices
+  FOLLOW_USER_ID         whose voice channel to join when you start music
+                         from the Spotify app
+  SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET
+                         Spotify Web API app keys. Needed for searching by
+                         song name in a DM and for Liked Songs. Spotify links
+                         and the Spotify app work without them.
 
-or:
+Liked Songs: add http://127.0.0.1:3000 as a redirect URI in your
+Spotify Web API app, then run this once in this folder:
+  npm run spotify:login
 
-  setup.bat /y
+If Discord hears nothing
+------------------------
+  - Make sure Spotify is playing on "Discord Music Bot" (send "status").
+  - Open Sound settings > your output device > Properties > Advanced and
+    untick "Allow applications to take exclusive control of this device".
+  - Run setup.bat again. It rebuilds and self-tests the audio helper.
 
-Unattended mode still cannot invent a Discord token. Put the token in
-data\.discord-token first, or run setup.bat once interactively.
+Unattended setup
+----------------
+  setup.bat -Yes      or      setup.bat /y
 
-Re-running setup.bat is safe. It skips tools that are already in the tools
-folder and only downloads what is missing. Cached zip files are kept in
-tools\downloads.
+Unattended mode cannot invent a token or key. Put the token in
+data\.discord-token and SPOTIFY_SOLOIST_API_KEY in .env first, or run
+setup.bat once without /y.
 
-Liked Songs and Spotify search use the Spotify Web API. If .env was created
-from the example, add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET there if
-you want those features. If the API refuses the request (for example a
-Premium 403), those commands will not work until the API allows this app
-again. Playing a song by name still works through YouTube.
+Re-running setup.bat is safe. It only downloads what is missing or old.
 
 Updates
 -------
-The code lives in a public GitHub repo named in update.json. Each time you run
-start-bot.bat it checks the main branch once. If there is a newer version it
-shows the change and asks:
+update.json points at the Spotify branch of xvcrescent/Discord-Music-UserBot.
+Each time you run start-bot.bat it checks that branch once. If there is a
+newer version it shows the change and asks:
 
   An update is available. Install it now? (Y/N)
 
-Press Y to install, or N (or wait a minute) to keep running what you have.
-An update replaces the bot's code only. It never touches .env, the data folder
-(your token, Spotify login, eq settings, and saved queue), or the tools folder.
-If the packages the bot needs changed, it reinstalls them first, and if that
-fails nothing is changed. The installed version is remembered in
-.version-installed. If the check cannot reach GitHub it prints one line and
-starts the bot as usual.
+Press Y to install, or N (or wait a minute) to keep what you have. An update
+replaces the bot's code only. It never touches .env, the data folder (token,
+Soloist login, Spotify login, eq settings, saved playback), or the tools
+folder. If the check cannot reach GitHub it prints one line and starts the bot
+as usual.
 
 To skip the check for one run:   start-bot.bat -NoUpdateCheck
 To turn it off for good:         put UPDATE_CHECK=off in .env
-
-start-bot also runs "yt-dlp -U" at launch to keep tools\yt-dlp.exe current,
-because YouTube changes often. YTDLP_AUTO_UPDATE=off in .env turns that off.
 
 install.bat is a shortcut that runs setup.bat.

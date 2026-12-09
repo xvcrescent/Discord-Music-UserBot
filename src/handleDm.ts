@@ -1,19 +1,15 @@
 import { spotifyConfigured, type AppConfig } from "./config.js";
 import { decideIncoming, type Decision } from "./decision/incoming.js";
-import { isDirectMediaUrl } from "./decision/spotifyUrl.js";
-import { detectYoutubePlaylist } from "./decision/youtubePlaylist.js";
-import { listYoutubePlaylist } from "./youtube/ytdlp.js";
-import { formatEnqueue, formatJoinReply, formatQueue, JOIN_NOT_IN_VOICE, NOT_IN_VOICE } from "./decision/replies.js";
-import type { Player, RequestResult } from "./playback/player.js";
+import { isOtherLink } from "./decision/spotifyUrl.js";
+import { formatJoinReply, JOIN_NOT_IN_VOICE, NOT_IN_VOICE, OTHER_LINK } from "./decision/replies.js";
+import type { SpotifyPlayer, SpotifyRequest } from "./playback/spotifyPlayer.js";
+import { REMOVE_UNSUPPORTED } from "./playback/spotifyPlayer.js";
 import { formatEqualizer, type Equalizer } from "./audio/equalizer.js";
 import type { AudioAdjustment, AudioBand } from "./decision/commands.js";
-import type { SpotifyMetadata, SpotifyTrack } from "./spotify/client.js";
+import { spotifyTrackLabel, type SpotifyMetadata } from "./spotify/client.js";
 import { isLikedSongsQuery } from "./decision/likedSongs.js";
 import type { SpotifyUserLibrary } from "./spotify/userLibrary.js";
-import { clearNowPlaying } from "./playback/nowPlaying.js";
-import { clearResumeState } from "./playback/resume.js";
-import { fileURLToPath } from "node:url";
-import { channelKey, trackLabel, type PendingChoice, type SpotifyTarget, type Track, type VoicePresence } from "./types.js";
+import { channelKey, spotifyUri, type PendingChoice, type SpotifyTarget, type VoicePresence } from "./types.js";
 
 export interface HandleDmInput {
   authorId: string;
@@ -27,12 +23,12 @@ export interface HandleDmInput {
   now: number;
   spotify: SpotifyMetadata | null;
   spotifyUser?: SpotifyUserLibrary | null;
-  player: Player;
+  player: SpotifyPlayer;
   equalizer: Equalizer;
   allowAnyone?: boolean;
   forcedPresence?: VoicePresence;
-  rejoinVoice?: (presence: VoicePresence) => Promise<"joined" | "resumed">;
-  leaveVoiceKeepQueue?: () => Promise<void>;
+  /** Forget the saved voice channel so a restart does not rejoin it. */
+  clearSavedPlayback?: () => void;
 }
 
 export interface HandleDmResult {
@@ -61,8 +57,11 @@ export async function handleDm(input: HandleDmInput): Promise<HandleDmResult> {
   if (decision.type === "reply" || decision.type === "ask") {
     return { replies: [decision.text], nextPending: decision.nextPending };
   }
+  if (decision.type === "status") {
+    return { replies: [input.player.status()], nextPending: decision.nextPending };
+  }
   if (decision.type === "control") {
-    return { replies: [runControl(input.player, decision)], nextPending: decision.nextPending };
+    return { replies: [await runControl(input, decision)], nextPending: decision.nextPending };
   }
   if (decision.type === "audio") {
     return {
@@ -81,105 +80,59 @@ async function runJoin(
   decision: Extract<Decision, { type: "join" }>,
 ): Promise<HandleDmResult> {
   if (!decision.presence) {
-    if (input.leaveVoiceKeepQueue) await input.leaveVoiceKeepQueue();
-    else await input.player.leaveVoiceKeepQueue();
+    await input.player.leaveVoice("command");
     return { replies: [JOIN_NOT_IN_VOICE], nextPending: null };
   }
-  let outcome: "joined" | "resumed" = "joined";
-  if (input.rejoinVoice) {
-    outcome = await input.rejoinVoice(decision.presence);
-  } else {
-    const key =
-      input.player.currentChannelKey() ??
-      input.player
-        .sessions()
-        .map((presence) => channelKey(presence))
-        .find((candidate) => {
-          const view = input.player.view(candidate);
-          return Boolean(view?.current || view?.upcoming.length);
-        }) ??
-      null;
-    const view = key ? input.player.view(key) : null;
-    if (view?.current) {
-      input.player.transferTo(decision.presence);
-      input.player.replay(decision.presence, view.current, view.upcoming, view.current.seekSeconds ?? 0);
-      outcome = "resumed";
-    } else {
-      await input.player.joinIdle(decision.presence);
-      outcome = "joined";
-    }
+  try {
+    const outcome = await input.player.rejoin(decision.presence);
+    return { replies: [formatJoinReply(decision.presence, outcome === "resumed")], nextPending: null };
+  } catch (error) {
+    return { replies: [`I couldn't join that voice channel. ${errorText(error)}`], nextPending: null };
   }
-  return { replies: [formatJoinReply(decision.presence, outcome === "resumed")], nextPending: null };
 }
 
-function runControl(player: Player, decision: Extract<Decision, { type: "control" }>): string {
-  const view = () => player.view(decision.channelKey);
-  switch (decision.name) {
-    case "skip": {
-      const result = player.skip(decision.channelKey);
-      if (result.status === "absent") return "I'm not connected to that voice channel.";
-      if (result.status === "empty") return "Nothing is queued.";
-      if (!result.next) clearSavedPlayback();
-      return result.next ? `Skipped. Next up: ${trackLabel(result.next)}.` : "Skipped. The queue is empty.";
-    }
-    case "stop": {
-      const result = player.stop(decision.channelKey);
-      if (result !== "absent") clearSavedPlayback();
-      return result === "absent" ? "I'm not connected to that voice channel." : "Stopped. The queue is cleared.";
-    }
-    case "leave": {
-      const connected =
-        player.view(decision.channelKey) !== null || player.currentChannelKey() === decision.channelKey;
-      if (!connected) return "I'm not connected to that voice channel.";
-      clearSavedPlayback();
-      void player.leave(decision.channelKey).catch((error) => {
-        console.error("[player] leave failed", error);
-      });
-      return "Left the voice channel.";
-    }
-    case "pause": {
-      const result = player.pause(decision.channelKey);
-      if (result === "absent") return "I'm not connected to that voice channel.";
-      if (result === "empty") return "Nothing is playing.";
-      if (result === "already") return "Already paused.";
-      return "Paused.";
-    }
-    case "resume": {
-      const result = player.resume(decision.channelKey);
-      if (result === "absent") return "I'm not connected to that voice channel.";
-      if (result === "empty") return "Nothing is queued.";
-      if (result === "already") return "Already playing.";
-      return "Resumed.";
-    }
-    case "queue": {
-      const snapshot = view();
-      if (!snapshot) return "Nothing is queued.";
-      return formatQueue(snapshot.presence, snapshot.current, snapshot.upcoming, snapshot.paused);
-    }
-    case "remove": {
-      const positions = decision.positions ?? [];
-      if (positions.length === 0) {
-        return "Send remove followed by the queue number, like remove 2. Send queue to see the numbers.";
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function runControl(input: HandleDmInput, decision: Extract<Decision, { type: "control" }>): Promise<string> {
+  const player = input.player;
+  const here = player.currentChannelKey();
+  if (decision.name !== "leave" && here !== null && here !== decision.channelKey) {
+    return "I'm not connected to that voice channel.";
+  }
+  try {
+    switch (decision.name) {
+      case "skip":
+        return await player.skip();
+      case "previous":
+        return await player.previous();
+      case "stop":
+        return await player.stop();
+      case "leave": {
+        if (here === null || here !== decision.channelKey) return "I'm not connected to that voice channel.";
+        input.clearSavedPlayback?.();
+        return await player.leave();
       }
-      const result = player.removePositions(decision.channelKey, positions);
-      if (result.status === "absent") return "I'm not connected to that voice channel.";
-      if (result.status === "empty") return "Nothing is queued.";
-      const lines: string[] = [];
-      if (result.removed.length === 1) {
-        const item = result.removed[0]!;
-        lines.push(`Removed #${item.position}: ${trackLabel(item.track)}.`);
-      } else if (result.removed.length > 1) {
-        lines.push("Removed:");
-        for (const item of result.removed) lines.push(`#${item.position}: ${trackLabel(item.track)}`);
-      }
-      if (result.invalid.length > 0) {
-        const nums = result.invalid.map((n) => `#${n}`).join(", ");
-        lines.push(result.invalid.length === 1 ? `There is no song at ${nums}.` : `There are no songs at ${nums}.`);
-      }
-      return lines.join("\n") || "Nothing was removed.";
+      case "pause":
+        return await player.pause();
+      case "resume":
+        return await player.resume();
+      case "queue":
+        return await player.queue();
+      case "now":
+        return await player.nowPlaying();
+      case "shuffle":
+        return await player.shuffle(decision.argument);
+      case "repeat":
+        return await player.repeat(decision.argument);
+      case "remove":
+        return REMOVE_UNSUPPORTED;
+      default:
+        return "I don't know that command.";
     }
-    default:
-      return "I don't know that command.";
+  } catch (error) {
+    return `Spotify didn't accept that. ${errorText(error)}`;
   }
 }
 
@@ -187,118 +140,84 @@ async function enqueueDecision(
   input: HandleDmInput,
   decision: Extract<Decision, { type: "enqueue" }>,
 ): Promise<HandleDmResult> {
-  if (decision.spotify && !spotifyConfigured(input.config)) {
-    return {
-      replies: [
-        "That is a Spotify link, but Spotify credentials are not set. Send a song name instead, or set SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET.",
-      ],
-      nextPending: null,
-    };
-  }
-
-  let resolved: SpotifyTrack[];
-  let note: string | undefined;
+  let request: SpotifyRequest | string;
   try {
-    const lookup = await resolveQuery(input, decision.query, decision.spotify);
-    resolved = lookup.tracks;
-    note = lookup.note;
+    request = await resolveRequest(input, decision.query, decision.spotify);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Lookup failed";
-    return { replies: [`I couldn't look that up. ${message}`], nextPending: null };
+    return { replies: [`I couldn't look that up. ${errorText(error)}`], nextPending: null };
   }
-  if (resolved.length === 0) {
-    return { replies: ["I couldn't find any tracks for that."], nextPending: null };
+  if (typeof request === "string") return { replies: [request], nextPending: null };
+  try {
+    const reply = await input.player.request(decision.presence, request);
+    return { replies: [reply], nextPending: null };
+  } catch (error) {
+    return { replies: [`Couldn't play ${request.label}. ${errorText(error)}`], nextPending: null };
   }
-
-  const tracks = resolved.map((track) => toTrack(track, input));
-  const placement: RequestResult = input.player.request(decision.presence, tracks);
-  if (placement.started) placement.started.announce = false;
-  return {
-    replies: [
-      formatEnqueue({
-        started: placement.started,
-        queued: placement.queued,
-        presence: decision.presence,
-        note,
-        position: placement.position,
-      }),
-    ],
-    nextPending: null,
-  };
 }
 
-async function resolveQuery(
-  input: HandleDmInput,
+/** Turns a DM into Spotify URIs, or returns a reply explaining why it can't. */
+export async function resolveRequest(
+  input: Pick<HandleDmInput, "spotify" | "spotifyUser" | "config">,
   query: string,
   spotify: SpotifyTarget | null,
-): Promise<{ tracks: SpotifyTrack[]; note?: string }> {
+): Promise<SpotifyRequest | string> {
   if (isLikedSongsQuery(query)) {
     if (!input.spotifyUser?.hasRefreshToken()) {
-      throw new Error("Your Spotify library is not signed in yet. I can only read Liked Songs after you approve the Spotify login.");
+      return "Liked Songs needs a one-time Spotify login. On the bot's PC run: npm run spotify:login";
     }
     const result = await input.spotifyUser.savedTracks(input.config.maxTracks);
-    const note = result.truncated
-      ? `Your Liked Songs has ${result.total} tracks, so I queued the first ${result.tracks.length}.`
-      : undefined;
-    return { tracks: result.tracks, note };
-  }
-  const youtubePlaylist = detectYoutubePlaylist(query);
-  if (youtubePlaylist) {
-    const result = await listYoutubePlaylist(
-      input.config.ytDlpPath,
-      youtubePlaylist,
-      input.config.maxTracks,
-    );
-    const note = result.truncated
-      ? `That playlist is longer than ${input.config.maxTracks} tracks, so I queued the first ${input.config.maxTracks}.`
-      : undefined;
+    const uris = result.tracks.map((track) => track.uri).filter((uri) => uri.length > 0);
+    if (uris.length === 0) return "Your Liked Songs list is empty.";
+    const [first, ...rest] = uris;
     return {
-      tracks: result.tracks.map((track) => ({
-        title: track.title,
-        artist: track.artist,
-        searchQuery: track.searchQuery,
-      })),
-      note,
+      label: "your Liked Songs",
+      startUri: first!,
+      followUris: rest,
+      queueUris: uris,
+      note: result.truncated ? `Liked Songs has ${result.total} songs; I took the first ${uris.length}.` : undefined,
     };
   }
-  if (spotify && input.spotify) {
-    const result = await input.spotify.resolve(spotify);
-    const note = result.truncated
-      ? `That release is longer than ${input.config.maxTracks} tracks, so I queued the first ${input.config.maxTracks}.`
-      : undefined;
-    return { tracks: result.tracks, note };
-  }
-  if (!spotify && input.spotify && !isDirectMediaUrl(query)) {
-    try {
-      const found = await input.spotify.searchTrack(query);
-      if (found) return { tracks: [found] };
-    } catch {
-      return {
-        tracks: [{ title: query, artist: "", searchQuery: query }],
-        note: "Spotify search failed, so I used your text as a YouTube search.",
-      };
+
+  if (spotify) {
+    const uri = spotifyUri(spotify);
+    if (spotify.kind === "track") {
+      let label = "that song";
+      if (input.spotify) {
+        const found = await input.spotify.resolve(spotify).catch(() => null);
+        const track = found?.tracks[0];
+        if (track) label = spotifyTrackLabel(track);
+      }
+      return { label, startUri: uri, followUris: [], queueUris: [uri] };
     }
+    // Albums and playlists play as a Spotify context. To queue one behind the current song,
+    // its tracks have to be listed first (Web API app keys needed).
+    let queueUris: string[] = [];
+    let note: string | undefined;
+    if (input.spotify) {
+      try {
+        const found = await input.spotify.resolve(spotify);
+        queueUris = found.tracks.map((track) => track.uri).filter((value) => value.length > 0);
+        if (found.truncated) note = `Only the first ${queueUris.length} songs are queued if something is already playing.`;
+      } catch {
+        queueUris = [];
+      }
+    }
+    return { label: `that ${spotify.kind}`, startUri: uri, followUris: [], queueUris, note };
   }
-  return {
-    tracks: [{ title: query, artist: "", searchQuery: query }],
-  };
+
+  if (isOtherLink(query)) return OTHER_LINK;
+
+  if (!input.spotify || !spotifyConfigured(input.config)) {
+    return "Searching by name needs SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in .env. You can still send a Spotify link, or pick songs in the Spotify app.";
+  }
+  const found = await input.spotify.searchTrack(query);
+  if (!found || !found.uri) return `I couldn't find "${query}" on Spotify.`;
+  return { label: spotifyTrackLabel(found), startUri: found.uri, followUris: [], queueUris: [found.uri] };
 }
 
-function toTrack(track: SpotifyTrack, input: HandleDmInput): Track {
-  const direct = isDirectMediaUrl(track.searchQuery) ? track.searchQuery.trim() : null;
-  return {
-    title: track.title,
-    artist: track.artist || null,
-    searchQuery: track.searchQuery,
-    directUrl: direct,
-    requestedBy: input.authorId,
-    replyChannelId: input.channelId,
-    announce: true,
-  };
-}
-
-export function sessionPresence(player: Player, key: string): VoicePresence | null {
-  return player.view(key)?.presence ?? null;
+export function sessionPresence(player: SpotifyPlayer, key: string): VoicePresence | null {
+  const presence = player.currentPresence();
+  return presence && channelKey(presence) === key ? presence : null;
 }
 
 export { NOT_IN_VOICE, channelKey };
@@ -313,9 +232,4 @@ function applyAudio(equalizer: Equalizer, band: AudioBand, adjustment: AudioAdju
     else equalizer.setVolume(next);
   }
   return formatEqualizer(equalizer.snapshot());
-}
-
-function clearSavedPlayback(): void {
-  clearNowPlaying(fileURLToPath(new URL("../data/now-playing.json", import.meta.url)));
-  clearResumeState(fileURLToPath(new URL("../data/resume.json", import.meta.url)));
 }

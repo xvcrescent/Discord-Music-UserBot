@@ -25,12 +25,20 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
-export function publicError(error: unknown, secrets: readonly string[]): string {
-  let text = describeError(error);
+/** Spotify Soloist API keys start with spak_. Hide any that show up, configured or not. */
+const SOLOIST_KEY = /spak_[A-Za-z0-9_-]{8,}/g;
+
+export function redactSecrets(input: string, secrets: readonly string[]): string {
+  let text = input;
   for (const secret of secrets) {
     if (secret.length < 6) continue;
     text = text.split(secret).join("[redacted]");
   }
+  return text.replace(SOLOIST_KEY, "[redacted]");
+}
+
+export function publicError(error: unknown, secrets: readonly string[]): string {
+  let text = redactSecrets(describeError(error), secrets);
   text = text.replace(/\s+/g, " ").trim();
   if (!text) return "Unknown error";
   if (text.length > 300) return `${text.slice(0, 300)}…`;

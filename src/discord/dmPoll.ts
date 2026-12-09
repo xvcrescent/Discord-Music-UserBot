@@ -1,16 +1,5 @@
-export interface PolledDm {
-  id: string;
-  channelId: string;
-  authorId: string;
-  authorBot: boolean;
-  content: string;
-}
-
-interface DiscordChannel {
-  id?: string;
-  type?: number;
-}
-
+// DMs are handled only live from the gateway; nothing here lists or polls DM channels.
+// The REST helper below reads a voice channel's side chat (VOICE_CHAT_POLL).
 interface DiscordMessage {
   id?: string;
   content?: string;
@@ -32,35 +21,6 @@ export class SeenMessageIds {
       if (oldest) this.seen.delete(oldest);
     }
   }
-}
-
-export async function fetchRecentDms(token: string, fetchImpl: typeof fetch = fetch): Promise<PolledDm[]> {
-  const headers = { Authorization: token, "User-Agent": "Mozilla/5.0" };
-  const channelResponse = await fetchImpl("https://discord.com/api/v10/users/@me/channels", { headers });
-  if (!channelResponse.ok) {
-    throw new Error(`DM channel list failed: ${channelResponse.status}`);
-  }
-  const channels = (await channelResponse.json()) as DiscordChannel[];
-  const dmChannels = channels.filter((channel) => channel.id && (channel.type === 1 || channel.type === 3));
-  const collected: PolledDm[] = [];
-  for (const channel of dmChannels) {
-    const channelId = channel.id!;
-    const response = await fetchImpl(`https://discord.com/api/v10/channels/${channelId}/messages?limit=15`, { headers });
-    if (!response.ok) continue;
-    const messages = (await response.json()) as DiscordMessage[];
-    for (const message of messages) {
-      if (!message.id || !message.author?.id) continue;
-      collected.push({
-        id: message.id,
-        channelId,
-        authorId: message.author.id,
-        authorBot: Boolean(message.author.bot),
-        content: message.content ?? "",
-      });
-    }
-  }
-  collected.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
-  return collected;
 }
 
 /** Milliseconds since the Discord epoch encoded in a snowflake id, as a Unix time. */

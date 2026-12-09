@@ -8,8 +8,8 @@ describe("side chat classification", () => {
     "skip", "next", "!skip", ".stop", "leave", "dc", "disconnect", "join", "rejoin", "!join", ".rejoin", "queue", "q", "pause", "resume", "unpause",
     "remove 2", "rm 1,3", "delete 4", "eq", "equalizer", "bass +2", "treble down", "volume 50", "vol", "help", "commands",
     "play creep radiohead", "!play Doov Might Just",
-    "https://open.spotify.com/track/abc123", "https://youtu.be/dQw4w9WgXcQ", "https://www.youtube.com/watch?v=abc",
-    "spotify:track:abc123", "!https://music.youtube.com/watch?v=x",
+    "https://open.spotify.com/track/abc123", "spotify:track:abc123", "status", "spotify", "np", "now playing",
+    "previous", "back", "shuffle", "shuffle off", "repeat song", "loop",
   ])("acts on %s", (text) => {
     expect(isSideChatCommand(text)).toBe(true);
   });
@@ -18,6 +18,8 @@ describe("side chat classification", () => {
     "", "creep radiohead", "lol that was funny", "skip the current song please", "play", "bass is too loud",
     "check this out https://youtu.be/dQw4w9WgXcQ", "https://example.com/song.mp3", "delete this message", "remove the thing",
     "https://open.spotify.com/artist/abc",
+    // The Spotify version never plays YouTube, so YouTube links in side chat are just chat.
+    "https://youtu.be/dQw4w9WgXcQ", "https://www.youtube.com/watch?v=abc", "!https://music.youtube.com/watch?v=x",
   ])("ignores %s", (text) => {
     expect(isSideChatCommand(text)).toBe(false);
   });

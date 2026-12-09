@@ -6,29 +6,24 @@ export interface VoicePresence {
   channelName: string;
 }
 
-export interface Track {
-  title: string;
-  artist: string | null;
-  /** Text passed to YouTube search when `directUrl` is absent. */
-  searchQuery: string;
-  /** A direct media URL (for example a YouTube link). Skips text search. */
-  directUrl: string | null;
-  requestedBy: string;
-  replyChannelId: string;
-  /** When false, the initial DM already announced this track. */
-  announce: boolean;
-  /** Seconds into the track to start from, used when resuming after a restart. */
-  seekSeconds?: number;
-  /**
-   * Restored by the automatic startup resume. Such tracks never post "Now playing" or
-   * "Couldn't play" messages, so a restart stays silent in DMs and server channels.
-   */
-  silent?: boolean;
-}
-
-export type ControlName = "skip" | "stop" | "leave" | "queue" | "pause" | "resume" | "remove";
+export type ControlName =
+  | "skip"
+  | "previous"
+  | "stop"
+  | "leave"
+  | "queue"
+  | "pause"
+  | "resume"
+  | "remove"
+  | "now"
+  | "shuffle"
+  | "repeat";
 
 export type SpotifyKind = "track" | "album" | "playlist";
+
+export function spotifyUri(target: SpotifyTarget): string {
+  return `spotify:${target.kind}:${target.id}`;
+}
 
 export interface SpotifyTarget {
   kind: SpotifyKind;
@@ -40,16 +35,13 @@ export interface PendingChoice {
   control?: ControlName;
   query?: string;
   positions?: number[];
+  argument?: string;
   presences: VoicePresence[];
   createdAt: number;
 }
 
 export function channelKey(presence: Pick<VoicePresence, "guildId" | "channelId">): string {
   return `${presence.guildId}:${presence.channelId}`;
-}
-
-export function trackLabel(track: Pick<Track, "title" | "artist">): string {
-  return track.artist ? `${track.artist} — ${track.title}` : track.title;
 }
 
 export function placeLabel(presence: Pick<VoicePresence, "guildName" | "channelName">): string {

@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { config as loadDotenv } from "dotenv";
 import { readConfig, spotifyConfigured } from "./config.js";
 import { Equalizer } from "./audio/equalizer.js";
-import { createAudioStarter, playFile, type VoiceConnectionLike } from "./discord/audio.js";
+import { LiveAudioBridge } from "./audio/liveBridge.js";
+import type { VoiceConnectionLike } from "./discord/voiceConnection.js";
 import { GatewayVoiceCache } from "./discord/gatewayVoice.js";
 import { presencesForUser } from "./discord/voiceSnapshot.js";
 import {
@@ -16,27 +17,16 @@ import {
 } from "./discord/voiceRecovery.js";
 import { handleDm } from "./handleDm.js";
 import { parseDmCommand } from "./decision/commands.js";
-import { Player } from "./playback/player.js";
+import { isUserAllowed } from "./decision/allowlist.js";
+import { SpotifyPlayer } from "./playback/spotifyPlayer.js";
 import {
   OTHER_ACCOUNT_RESUME_LOG,
   clearResumeState,
-  copyResumeAudio,
   planStartupResume,
   readResumeState,
-  resumedTracks,
   writeResumeState,
-  type ResumeState,
 } from "./playback/resume.js";
-import {
-  audioStillPresent,
-  clearNowPlaying,
-  copyNowPlayingAudio,
-  positionSeconds,
-  readNowPlaying,
-  writeNowPlaying,
-  type NowPlayingState,
-} from "./playback/nowPlaying.js";
-import { fetchRecentChannelMessages, fetchRecentDms, SeenMessageIds, snowflakeTime } from "./discord/dmPoll.js";
+import { fetchRecentChannelMessages, SeenMessageIds, snowflakeTime } from "./discord/dmPoll.js";
 import { needsLiveVoiceLookup, requesterInBotChannel } from "./decision/lookupPlan.js";
 import { isSideChatCommand, isVoiceChatChannelType, sideChatPresence } from "./decision/sideChat.js";
 import {
@@ -44,10 +34,14 @@ import {
   lastOutboundAudioPacketAt,
   outputIsSilent,
 } from "./discord/outboundAudio.js";
-import { chunkMessage, publicError } from "./redact.js";
+import { chunkMessage, publicError, redactSecrets } from "./redact.js";
 import { SpotifyMetadata } from "./spotify/client.js";
 import { SpotifyUserLibrary } from "./spotify/userLibrary.js";
-import { channelKey, trackLabel, type PendingChoice, type Track, type VoicePresence } from "./types.js";
+import { SoloistDaemon } from "./soloist/daemon.js";
+import { SoloistClient } from "./soloist/client.js";
+import { ProcessAudioCapture } from "./soloist/capture.js";
+import { resolveToolPath } from "./soloist/paths.js";
+import { channelKey, placeLabel, type PendingChoice, type VoicePresence } from "./types.js";
 
 loadDotenv();
 
@@ -104,19 +98,16 @@ interface DiscordClient {
 }
 
 const config = readConfig(process.env);
-const secrets = [config.discordToken, config.spotifyClientSecret, config.spotifyClientId].filter(
+const secrets = [config.discordToken, config.spotifyClientSecret, config.spotifyClientId, config.soloistApiKey].filter(
   (value) => value.length > 0,
 );
 const equalizer = new Equalizer(fileURLToPath(new URL("../data/eq.json", import.meta.url)));
+const rootDir = fileURLToPath(new URL("..", import.meta.url));
 
 if (!config.discordToken) {
   console.error("DISCORD_TOKEN is missing. Copy .env.example to .env and put your user token there.");
   process.exit(1);
 }
-
-process.env.FFMPEG_PATH = config.ffmpegPath;
-warnIfMissing(config.ffmpegPath, ["-version"], "ffmpeg");
-warnIfMissing(config.ytDlpPath, ["--version"], "yt-dlp");
 
 const spotify = spotifyConfigured(config)
   ? new SpotifyMetadata({
@@ -134,12 +125,42 @@ const spotifyUser = spotifyConfigured(config)
     })
   : null;
 
+// --- Spotify Soloist: the Spotify Connect device, its control socket, and its audio ---
+const soloistBinary = resolveToolPath(config.soloistPath, rootDir, ["tools", "soloist", "soloist.exe"], "soloist");
+const captureBinary = resolveToolPath(config.capturePath, rootDir, ["tools", "soloist-capture.exe"], "soloist-capture");
+if (!config.soloistApiKey) {
+  console.warn(
+    "[soloist] SPOTIFY_SOLOIST_API_KEY is not set in .env. Soloist will use a key saved earlier with setup, if there is one.",
+  );
+}
+const soloistLog = (line: string) => console.log(`[soloist] ${redactSecrets(line, secrets)}`);
+const soloistDaemon = new SoloistDaemon({
+  binary: soloistBinary,
+  deviceName: config.soloistDeviceName,
+  dataDir: path.join(rootDir, "data", "soloist"),
+  cacheDir: path.join(rootDir, "data", "soloist-cache"),
+  apiKey: config.soloistApiKey,
+  initialVolume: config.soloistInitialVolume,
+  audioDevice: config.soloistAudioDevice,
+  log: soloistLog,
+});
+const soloist = new SoloistClient({
+  resolveUrl: () => soloistDaemon.wsUrl(),
+  log: (line) => console.log(`[soloist-ws] ${line}`),
+});
+const capture = new ProcessAudioCapture({
+  binary: captureBinary,
+  log: (line) => console.log(`[capture] ${line}`),
+});
+if (process.platform !== "win32") {
+  console.warn("[capture] Audio capture needs Windows (process loopback). Commands work, but no audio will reach Discord on this OS.");
+}
+
 const client = new Client({ partials: [Partials.Channel] });
 const seenMessages = new SeenMessageIds();
-const nowPlayingPath = fileURLToPath(new URL("../data/now-playing.json", import.meta.url));
-const nowPlayingAudioPath = fileURLToPath(new URL("../data/now-playing-audio", import.meta.url));
 const resumePath = fileURLToPath(new URL("../data/resume.json", import.meta.url));
-const resumeAudioPath = fileURLToPath(new URL("../data/resume-audio", import.meta.url));
+/** Left behind by the YouTube version; never resumed here. */
+const legacyNowPlayingPath = fileURLToPath(new URL("../data/now-playing.json", import.meta.url));
 let recoveringVoice = false;
 let voiceJoinsInFlight = 0;
 let voiceFailureStreak = 0;
@@ -201,127 +222,182 @@ function scheduleSelfRestart(reason: string, code = 75): void {
   }, 3000);
 }
 let forceVoiceRejoin = false;
-let dmPollSeeded = false;
 let connection: VoiceConnectionLike | null = null;
 const pending = new Map<string, PendingChoice>();
+/** The allowed user who sent the last command; the bot follows them when Spotify starts from the app. */
+let lastCommandUserId: string | null = null;
 
-const player = new Player({
-  idleMs: config.idleTimeoutMs,
-  schedule: (ms, fn) => {
-    const timer = setTimeout(fn, ms);
-    timer.unref?.();
-    return { cancel: () => clearTimeout(timer) };
-  },
-  join: async (presence) => {
-    const channel = resolveChannel(presence.channelId) ?? (await fetchChannel(presence.channelId));
-    if (!channel) throw new Error(`Voice channel ${presence.channelName} is not available.`);
-    voiceJoinsInFlight += 1;
-    try {
-      let lastError: unknown = null;
-      for (let attempt = 0; attempt < VOICE_JOIN_ATTEMPTS; attempt += 1) {
-        const existing = connection ?? client.voice.connection;
-        const voiceWsOpen = existing?.sockets?.ws?.ws?.readyState === 1;
-        const force = forceVoiceRejoin;
-        forceVoiceRejoin = false;
-        // A dead session (4006, TLS drops, a failed earlier attempt) cannot be
-        // revived by sending the same join again: Discord keeps the old session
-        // and the voice server rejects it. Do a full leave, wait, then rejoin so
-        // Discord hands out a fresh session and endpoint.
-        const fresh = force || staleVoiceSession || voiceFailureStreak > 0 || attempt > 0;
-        const unhealthy = Boolean(existing) && (existing!.status !== 0 || !existing!.sockets?.udp || !voiceWsOpen);
-        if (existing && (fresh || unhealthy)) {
-          console.log(
-            `[voice-media] existing connection is not carrying audio (status=${String(existing.status)} wsOpen=${voiceWsOpen} force=${force} stale=${staleVoiceSession} streak=${voiceFailureStreak} attempt=${attempt + 1}); doing a full leave and rejoin`,
-          );
-          // Status 4 means Discord already dropped us. A leave packet then races the
-          // next join and gets delivered afterwards, killing the new connection, so
-          // skip it unless the session is known to be stale.
-          if (existing.status !== 4 || fresh) {
-            try {
-              existing.disconnect();
-            } catch (error) {
-              console.error("[voice-media] disconnect before rejoin failed", publicError(error, secrets));
-            }
-            await sleep(voiceBackoffMs(Math.max(attempt, voiceFailureStreak - 1), 2000, 10000));
+async function joinVoice(presence: VoicePresence, options: { fresh: boolean }): Promise<void> {
+  if (options.fresh) forceVoiceRejoin = true;
+  const channel = resolveChannel(presence.channelId) ?? (await fetchChannel(presence.channelId));
+  if (!channel) throw new Error(`Voice channel ${presence.channelName} is not available.`);
+  voiceJoinsInFlight += 1;
+  try {
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < VOICE_JOIN_ATTEMPTS; attempt += 1) {
+
+      const existing = connection ?? client.voice.connection;
+      const voiceWsOpen = existing?.sockets?.ws?.ws?.readyState === 1;
+      const force = forceVoiceRejoin;
+      forceVoiceRejoin = false;
+      // A dead session (4006, TLS drops, a failed earlier attempt) cannot be
+      // revived by sending the same join again: Discord keeps the old session
+      // and the voice server rejects it. Do a full leave, wait, then rejoin so
+      // Discord hands out a fresh session and endpoint.
+      const fresh = force || staleVoiceSession || voiceFailureStreak > 0 || attempt > 0;
+      const unhealthy = Boolean(existing) && (existing!.status !== 0 || !existing!.sockets?.udp || !voiceWsOpen);
+      if (existing && (fresh || unhealthy)) {
+        console.log(
+          `[voice-media] existing connection is not carrying audio (status=${String(existing.status)} wsOpen=${voiceWsOpen} force=${force} stale=${staleVoiceSession} streak=${voiceFailureStreak} attempt=${attempt + 1}); doing a full leave and rejoin`,
+        );
+        // Status 4 means Discord already dropped us. A leave packet then races the
+        // next join and gets delivered afterwards, killing the new connection, so
+        // skip it unless the session is known to be stale.
+        if (existing.status !== 4 || fresh) {
+          try {
+            existing.disconnect();
+          } catch (error) {
+            console.error("[voice-media] disconnect before rejoin failed", publicError(error, secrets));
           }
-          connection = null;
-          client.voice.connection = null;
-        } else if (!existing && fresh && presence.guildId) {
-          // The previous attempt failed before we got a connection object, but Discord
-          // may still think we are in the channel. Leave through the gateway first.
-          console.log(`[voice-media] clearing voice state before rejoin (stale=${staleVoiceSession} streak=${voiceFailureStreak} attempt=${attempt + 1})`);
-          await sendRawVoiceLeave(presence.guildId);
           await sleep(voiceBackoffMs(Math.max(attempt, voiceFailureStreak - 1), 2000, 10000));
         }
-        try {
-          const joined = await withTimeout(
-            client.voice.joinChannel(channel, {
-              selfMute: false,
-              selfDeaf: false,
-              selfVideo: false,
-            }),
-            VOICE_JOIN_TIMEOUT_MS,
-            "VOICE_JOIN_TIMEOUT",
-          );
-          connection = joined;
-          joined.on?.("error", (error) => {
-            const text = publicError(error, secrets);
-            console.error("[voice-media] voice connection error", text);
-            if (isStaleVoiceSessionError(text)) {
-              staleVoiceSession = true;
-              lastVoiceErrorAt = Date.now();
-            }
-          });
-          console.log(`[voice-media] join resolved status=${String(joined.status)} udp=${Boolean(joined.sockets?.udp)} ws=${Boolean(joined.sockets?.ws)} endpoint=${currentVoiceEndpoint}`);
-          voiceFailureStreak = 0;
-          staleVoiceSession = false;
-          return;
-        } catch (error) {
-          lastError = error;
+        connection = null;
+        client.voice.connection = null;
+      } else if (!existing && fresh && presence.guildId) {
+        // The previous attempt failed before we got a connection object, but Discord
+        // may still think we are in the channel. Leave through the gateway first.
+        console.log(`[voice-media] clearing voice state before rejoin (stale=${staleVoiceSession} streak=${voiceFailureStreak} attempt=${attempt + 1})`);
+        await sendRawVoiceLeave(presence.guildId);
+        await sleep(voiceBackoffMs(Math.max(attempt, voiceFailureStreak - 1), 2000, 10000));
+      }
+      try {
+        const joined = await withTimeout(
+          client.voice.joinChannel(channel, {
+            selfMute: false,
+            selfDeaf: false,
+            selfVideo: false,
+          }),
+          VOICE_JOIN_TIMEOUT_MS,
+          "VOICE_JOIN_TIMEOUT",
+        );
+        connection = joined;
+        joined.on?.("error", (error) => {
           const text = publicError(error, secrets);
-          voiceFailureStreak += 1;
-          if (isStaleVoiceSessionError(text) || /VOICE_JOIN_TIMEOUT/.test(text)) staleVoiceSession = true;
-          console.error(`[voice-media] join attempt ${attempt + 1}/${VOICE_JOIN_ATTEMPTS} failed: ${text} (endpoint=${currentVoiceEndpoint})`);
-          connection = null;
-          client.voice.connection = null;
-          if (!staleVoiceSession) break;
-        }
+          console.error("[voice-media] voice connection error", text);
+          if (isStaleVoiceSessionError(text)) {
+            staleVoiceSession = true;
+            lastVoiceErrorAt = Date.now();
+          }
+        });
+        console.log(`[voice-media] join resolved status=${String(joined.status)} udp=${Boolean(joined.sockets?.udp)} ws=${Boolean(joined.sockets?.ws)} endpoint=${currentVoiceEndpoint}`);
+        voiceFailureStreak = 0;
+        staleVoiceSession = false;
+        return;
+      } catch (error) {
+        lastError = error;
+        const text = publicError(error, secrets);
+        voiceFailureStreak += 1;
+        if (isStaleVoiceSessionError(text) || /VOICE_JOIN_TIMEOUT/.test(text)) staleVoiceSession = true;
+        console.error(`[voice-media] join attempt ${attempt + 1}/${VOICE_JOIN_ATTEMPTS} failed: ${text} (endpoint=${currentVoiceEndpoint})`);
+        connection = null;
+        client.voice.connection = null;
+        if (!staleVoiceSession) break;
       }
-      // Self-restart on a stale voice session is part of the audio watchdog (off by default).
-      if (config.audioWatchdog && staleVoiceSession && Date.now() - processStartedAtMs > 90_000) {
-        scheduleSelfRestart("voice join kept failing");
-      }
-      throw lastError ?? new Error("Voice join failed.");
-    } finally {
-      voiceJoinsInFlight -= 1;
     }
+    // Self-restart on a stale voice session is part of the audio watchdog (off by default).
+    if (config.audioWatchdog && staleVoiceSession && Date.now() - processStartedAtMs > 90_000) {
+      scheduleSelfRestart("voice join kept failing");
+    }
+    throw lastError ?? new Error("Voice join failed.");
+  } finally {
+    voiceJoinsInFlight -= 1;
+  }
+}
+
+const bridge = new LiveAudioBridge({
+  subscribe: (listener) => {
+    capture.on("data", listener);
+    return () => capture.off("data", listener);
   },
+  createFilter: () => equalizer.createStream(),
+  play: (stream) => {
+    const active = connection ?? client.voice.connection;
+    if (!active) throw new Error("Not connected to voice.");
+    return active.playAudio(stream, { volume: false, type: "converted" });
+  },
+  log: (line) => console.log(`[voice-audio] ${line}`),
+});
+
+const player = new SpotifyPlayer({
+  idleMs: config.idleTimeoutMs,
+  soloist,
+  deviceName: config.soloistDeviceName,
+  join: joinVoice,
   leave: async () => {
     const active = connection ?? client.voice.connection;
     connection = null;
     active?.disconnect();
   },
-  start: createAudioStarter({
-    binary: config.ytDlpPath,
-    play: (filePath, seekSeconds) => {
-      const active = connection ?? client.voice.connection;
-      if (!active) throw new Error("Not connected to voice.");
-      return playFile(active, filePath, equalizer, seekSeconds ?? 0);
-    },
-    onFile: (track, filePath) => {
-      rememberNowPlaying(track, filePath);
-    },
-  }),
-  onStart: (track) => {
-    if (track.silent) return;
-    void notify(track.replyChannelId, `Now playing ${trackLabel(track)}.`);
+  setAudio: (on) => bridge.setFlowing(on),
+  restartAudio: () => bridge.restart(),
+  schedule: (ms, fn) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref?.();
+    return { cancel: () => clearTimeout(timer) };
   },
-  onError: (track, error) => {
-    void notify(track.replyChannelId, `Couldn't play ${trackLabel(track)}. ${publicError(error, secrets)}`);
+  autoJoinTarget: () => autoJoinTarget(),
+  onLeave: (presence, reason) => {
+    console.log(`[voice] left ${placeLabel(presence)} (${reason})`);
   },
-  onLeave: (presence) => {
-    console.log(`[voice] left ${presence.guildName} / ${presence.channelName} after the queue sat empty`);
-  },
+  log: (line) => console.log(`[player] ${line}`),
+});
+
+/**
+ * Spotify started playing on the bot (someone picked it in the Spotify app) while the bot
+ * is not in voice. Follow the person who last sent a command, else FOLLOW_USER_ID, but only
+ * when the gateway cache shows them in exactly one voice channel. No REST lookups.
+ */
+function autoJoinTarget(): VoicePresence | null {
+  const candidates = [lastCommandUserId, config.followUserId].filter((id): id is string => Boolean(id));
+  for (const userId of candidates) {
+    const presences = currentPresences(userId);
+    if (presences.length === 1) return presences[0]!;
+    if (presences.length > 1) {
+      console.log(`[voice] ${userId} is in voice in ${presences.length} servers; send join to pick one`);
+      return null;
+    }
+  }
+  return null;
+}
+
+let lastAnnouncedUri = "";
+soloist.on("state", () => {
+  player.onSoloistState();
+});
+soloist.on("event", (event: { type: string; item?: { uri?: string; name?: string } | null }) => {
+  if (event.type === "auth_state") {
+    const state = soloist.state;
+    console.log(
+      state.loggedIn
+        ? `[soloist] paired with Spotify; ${state.isActive ? "this device is active" : "waiting for the Spotify app to pick this device"}`
+        : `[soloist] not paired yet: open Spotify on the same network and pick "${config.soloistDeviceName}" in the device list`,
+    );
+    if (state.loggedIn) resumeSpotifyIfSaved();
+  }
+  if (event.type === "track_changed" && event.item?.uri && event.item.uri !== lastAnnouncedUri) {
+    lastAnnouncedUri = event.item.uri;
+    console.log(`[soloist] now playing ${event.item.name ?? event.item.uri}`);
+  }
+});
+soloist.on("connected", () => {
+  void soloist.send({ command: "get_state" }).catch(() => undefined);
+});
+soloistDaemon.on("started", (pid: number | undefined) => {
+  soloist.reconnectNow();
+  if (pid && process.platform === "win32") capture.follow(pid);
+});
+soloistDaemon.on("exited", () => {
+  capture.follow(null);
 });
 
 client.on("clientReady", () => {
@@ -335,7 +411,12 @@ client.on("clientReady", () => {
       ? "Allowlist is empty. Only this account can send commands."
       : `Allowlist has ${config.allowedUserIds.length} extra user id(s). This account is always allowed.`,
   );
-  console.log(spotify ? "Spotify metadata is on." : "Spotify metadata is off. Song text goes straight to YouTube.");
+  console.log(
+    spotify
+      ? "Spotify search is on."
+      : "Spotify search is off (no SPOTIFY_CLIENT_ID/SECRET). Spotify links and the Spotify app still work.",
+  );
+  console.log(`Spotify Connect device name: ${config.soloistDeviceName}`);
   console.log(`Idle leave is ${config.idleTimeoutMs / 1000}s.`);
   console.log(
     `Audio watchdog is ${config.audioWatchdog ? "on" : "off"}. Voice chat REST poll: ${config.voiceChatPoll}. Voice states come from the gateway cache; servers are looked up only when a DM needs a voice channel.`,
@@ -350,47 +431,47 @@ client.on("clientReady", () => {
  * data/resume.json, or a slow login would lose the saved playback before it is checked.
  */
 let startupResumeChecked = false;
+/** Set when the saved state says Spotify was playing; used once Soloist is paired. */
+let spotifyResumePending = false;
 
 function resumeSavedPlayback(): void {
   startupResumeChecked = true;
   // Only restore playback saved by the account that is logged in now. A new token/account
-  // is a fresh start: no rejoin, no messages, no old queue.
+  // is a fresh start: no rejoin, no messages, no old playback.
   const plan = planStartupResume({
     currentUserId: client.user?.id ?? null,
     resume: readSavedJson(resumePath),
-    nowPlaying: readSavedJson(nowPlayingPath),
+    legacy: readSavedJson(legacyNowPlayingPath),
   });
-  if (plan.discardResume) clearResumeState(resumePath);
-  if (plan.discardNowPlaying) clearNowPlaying(nowPlayingPath);
-  if (!plan.resumeFrom) {
+  if (plan.discard) clearResumeState(resumePath);
+  if (plan.discardLegacy) clearResumeState(legacyNowPlayingPath);
+  if (!plan.resume) {
     // One line per startup, and only when nothing from this account is being restored.
     if (plan.otherAccount) console.log(OTHER_ACCOUNT_RESUME_LOG);
     return;
   }
-  const saved = plan.resumeFrom === "resume" ? readResumeState(resumePath) : resumeFromNowPlaying();
-  if (!saved) return;
+  const saved = readResumeState(resumePath);
   clearResumeState(resumePath);
-  const audioPath = saved.current.directUrl;
-  if (audioPath && pathIsAbsoluteFile(audioPath)) {
-    const duration = probeDuration(audioPath);
-    if (duration !== null && saved.seekSeconds >= duration - 1.5) {
-      if (saved.upcoming.length === 0) {
-        console.log(`[resume] ${saved.current.title} had already finished; not restarting it`);
-        return;
-      }
-      const [next, ...rest] = saved.upcoming;
-      saved.current = next!;
-      saved.upcoming = rest;
-      saved.seekSeconds = next?.seekSeconds ?? 0;
-    }
-  }
-  const tracks = resumedTracks(saved);
-  const result = player.request(saved.presence, tracks);
-  if (saved.paused) player.pause(channelKey(saved.presence));
-  const seek = tracks[0]?.seekSeconds ?? 0;
-  console.log(
-    `[resume] continuing ${tracks[0]?.title ?? "track"} at ${seek.toFixed(1)}s in ${saved.presence.guildName} / ${saved.presence.channelName}; queued ${result.queued.length}`,
-  );
+  if (!saved) return;
+  // Silent: no DM and no channel message, just rejoin.
+  console.log(`[resume] rejoining ${placeLabel(saved.presence)}${saved.playing ? " and resuming Spotify" : ""}`);
+  spotifyResumePending = saved.playing;
+  void player.ensureJoined(saved.presence).catch((error) => {
+    console.error("[resume] could not rejoin voice", publicError(error, secrets));
+  });
+  if (soloist.state.loggedIn) resumeSpotifyIfSaved();
+}
+
+function resumeSpotifyIfSaved(): void {
+  if (!spotifyResumePending) return;
+  spotifyResumePending = false;
+  if (player.playing()) return;
+  void (async () => {
+    if (!soloist.state.isActive) await soloist.send({ command: "activate" });
+    await soloist.send({ command: "play" });
+  })().catch((error) => {
+    console.error("[resume] could not resume Spotify", publicError(error, secrets));
+  });
 }
 
 /** Raw JSON of a saved state file, or null when it is absent or unreadable. */
@@ -405,69 +486,18 @@ function readSavedJson(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function pathIsAbsoluteFile(filePath: string): boolean {
-  return filePath.startsWith("/") && existsSync(filePath);
-}
-
-function resumeFromNowPlaying(): ResumeState | null {
-  const saved = readNowPlaying(nowPlayingPath);
-  if (!saved || !audioStillPresent(saved)) return null;
-  return {
-    savedByUserId: saved.savedByUserId,
-    savedAt: saved.startedAt,
-    seekSeconds: positionSeconds(saved, Date.now()),
-    presence: saved.presence,
-    current: { ...saved.current, directUrl: saved.audioPath },
-    upcoming: saved.upcoming,
-  };
-}
-
 function snapshotPlaybackForRestart(): void {
-  const key = player.currentChannelKey() ?? player.sessions().map((presence) => channelKey(presence)).find((candidate) => {
-    const candidateView = player.view(candidate);
-    return Boolean(candidateView?.current || candidateView?.upcoming.length);
-  }) ?? null;
-  const view = key ? player.view(key) : null;
-  const saved = readNowPlaying(nowPlayingPath);
-  let current = view?.current ?? null;
-  let upcoming = view?.upcoming ?? [];
-  if (!current && upcoming.length > 0) {
-    const [next, ...rest] = upcoming;
-    current = next ?? null;
-    upcoming = rest;
-  }
-  if (!current) {
+  const presence = player.currentPresence();
+  if (!presence) {
     if (startupResumeChecked) clearResumeState(resumePath);
     return;
   }
-  const presence = view?.presence ?? saved?.presence;
-  if (!presence) return;
-
-  let seek = current.seekSeconds ?? 0;
-  let audioSource: string | null = null;
-  if (saved && audioStillPresent(saved) && saved.current.title === current.title) {
-    seek = positionSeconds(saved, Date.now());
-    audioSource = saved.audioPath;
-  } else if (current.directUrl && pathIsAbsoluteFile(current.directUrl)) {
-    audioSource = current.directUrl;
-  }
-
-  let directUrl = current.directUrl;
-  if (audioSource) {
-    const copied = copyResumeAudio(audioSource, resumeAudioPath);
-    if (copied) directUrl = copied;
-  }
-
-  const state: ResumeState = {
+  writeResumeState(resumePath, {
     savedByUserId: client.user?.id,
     savedAt: Date.now(),
-    seekSeconds: seek,
     presence,
-    current: { ...current, directUrl },
-    upcoming,
-    paused: Boolean(view?.paused),
-  };
-  writeResumeState(resumePath, state);
+    playing: player.playing(),
+  });
 }
 
 client.on("error", (error: unknown) => {
@@ -592,69 +622,16 @@ function voiceMediaOpen(): boolean {
   return active.status === 0 && Boolean(active.sockets?.udp) && voiceWsOpen;
 }
 
-function rememberNowPlaying(track: Track, filePath: string): void {
-  const key = player.currentChannelKey();
-  const view = key ? player.view(key) : null;
-  const presence = view?.presence;
-  if (!presence) return;
-  try {
-    copyNowPlayingAudio(filePath, nowPlayingAudioPath);
-  } catch (error) {
-    console.error("[resume] could not copy audio for recovery", publicError(error, secrets));
-    return;
-  }
-  const upcoming = view?.upcoming ?? [];
-  const state: NowPlayingState = {
-    savedByUserId: client.user?.id,
-    startedAt: Date.now(),
-    baseSeek: track.seekSeconds ?? 0,
-    presence,
-    current: { ...track, directUrl: nowPlayingAudioPath },
-    upcoming,
-    audioPath: nowPlayingAudioPath,
-  };
-  writeNowPlaying(nowPlayingPath, state);
-}
-
-function ffprobePath(): string {
-  const ffmpeg = process.env.FFMPEG_PATH?.trim() || "ffmpeg";
-  if (/^ffmpeg(\.exe)?$/i.test(ffmpeg)) {
-    return /\.exe$/i.test(ffmpeg) ? "ffprobe.exe" : "ffprobe";
-  }
-  const beside = ffmpeg.replace(/ffmpeg(\.exe)?$/i, (_match, ext: string | undefined) => `ffprobe${ext ?? ""}`);
-  return beside === ffmpeg ? "ffprobe" : beside;
-}
-
-function probeDuration(filePath: string): number | null {
-  const result = spawnSync(ffprobePath(), ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", filePath], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
-  if (result.status !== 0) return null;
-  const duration = Number(result.stdout.trim());
-  return Number.isFinite(duration) ? duration : null;
-}
-
 async function recoverVoicePlayback(): Promise<void> {
   if (recoveringVoice || voiceJoinsInFlight > 0) return;
-  const saved = readNowPlaying(nowPlayingPath);
-  if (!saved || !audioStillPresent(saved)) return;
-  const key = channelKey(saved.presence);
-  const view = player.view(key);
-  if (view?.paused || view?.halt) return;
-  const seek = positionSeconds(saved, Date.now());
-  const duration = probeDuration(saved.audioPath);
-  if (duration !== null && seek >= duration - 1.5) {
-    clearNowPlaying(nowPlayingPath);
-    return;
-  }
+  const presence = player.currentPresence();
+  if (!presence || !player.playing()) return;
   const mediaOpen = voiceMediaOpen();
   const silentWhilePlaying =
-    Boolean(view?.audioActive) &&
-    Boolean(view?.current) &&
+    bridge.isFlowing() &&
     outputIsSilent({
       now: Date.now(),
-      playbackStartedAt: saved.startedAt,
+      playbackStartedAt: audioFlowingSince,
       lastAudioPacketAt: lastOutboundAudioPacketAt(),
     });
   if (mediaOpen && !silentWhilePlaying) {
@@ -663,21 +640,14 @@ async function recoverVoicePlayback(): Promise<void> {
   }
   recoveringVoice = true;
   voiceRecoveryFailures += 1;
-  // The media socket is down or silent. If it died with a stale-session error, a plain
-  // reconnect loops on a dead session, so make the join a full leave-then-rejoin.
-  if (staleVoiceSession || voiceRecoveryFailures > 1) forceVoiceRejoin = true;
   try {
-    if (silentWhilePlaying) {
-      forceVoiceRejoin = true;
-      console.log(
-        `[voice-media] song is playing but no audio is going to Discord; leaving and rejoining ${saved.current.title} at ${seek.toFixed(1)}s`,
-      );
-    } else {
-      console.log(`[voice-media] media socket is down; restarting ${saved.current.title} at ${seek.toFixed(1)}s`);
-    }
-    player.replay(saved.presence, { ...saved.current, directUrl: saved.audioPath }, saved.upcoming, seek);
+    console.log(
+      silentWhilePlaying
+        ? "[voice-media] Spotify is playing but no audio is going to Discord; leaving and rejoining"
+        : "[voice-media] media socket is down; rejoining",
+    );
+    await player.rejoin(presence);
   } catch (error) {
-    forceVoiceRejoin = false;
     console.error("[voice-media] recovery failed", publicError(error, secrets));
   } finally {
     // Back off between recovery attempts: 20s, 40s, 80s, then every 2 minutes.
@@ -688,90 +658,13 @@ async function recoverVoicePlayback(): Promise<void> {
   }
 }
 
-function queueKeyWithPlayback(): string | null {
-  return (
-    player.currentChannelKey() ??
-    player
-      .sessions()
-      .map((presence) => channelKey(presence))
-      .find((candidate) => {
-        const view = player.view(candidate);
-        return Boolean(view?.current || view?.upcoming.length);
-      }) ??
-    null
-  );
-}
-
-async function rejoinVoice(presence: VoicePresence): Promise<"joined" | "resumed"> {
-  const key = queueKeyWithPlayback();
-  const view = key ? player.view(key) : null;
-  const saved = readNowPlaying(nowPlayingPath);
-  const savedCurrent =
-    saved && audioStillPresent(saved) ? { ...saved.current, directUrl: saved.audioPath } : null;
-  const current = view?.current ?? savedCurrent;
-  const upcoming = view?.upcoming ?? saved?.upcoming ?? [];
-
-  if (current) {
-    let seek = current.seekSeconds ?? 0;
-    let track = { ...current };
-    if (saved && audioStillPresent(saved) && saved.current.title === current.title) {
-      seek = positionSeconds(saved, Date.now());
-      track = { ...current, directUrl: saved.audioPath };
-      const duration = probeDuration(saved.audioPath);
-      if (duration !== null && seek >= duration - 1.5) {
-        const [next, ...rest] = upcoming;
-        forceVoiceRejoin = true;
-        player.transferTo(presence);
-        if (next) {
-          player.replay(presence, next, rest, next.seekSeconds ?? 0);
-          return "resumed";
-        }
-        await player.joinIdle(presence);
-        return "joined";
-      }
-    }
-    forceVoiceRejoin = true;
-    player.transferTo(presence);
-    player.replay(presence, track, upcoming, seek);
-    return "resumed";
-  }
-
-  forceVoiceRejoin = true;
-  await player.joinIdle(presence);
-  return "joined";
-}
-
-async function leaveVoiceKeepQueue(): Promise<void> {
-  await player.leaveVoiceKeepQueue();
-}
-
-async function pollDirectMessages(): Promise<void> {
-  try {
-    const messages = await fetchRecentDms(config.discordToken);
-    if (!dmPollSeeded) {
-      for (const message of messages) seenMessages.add(message.id);
-      dmPollSeeded = true;
-      console.log(`[dm] polling recent DMs; seeded ${messages.length} existing message(s)`);
-      return;
-    }
-    for (const message of messages) {
-      if (seenMessages.has(message.id)) continue;
-      if (message.authorBot || message.authorId === client.user?.id) {
-        seenMessages.add(message.id);
-        continue;
-      }
-      console.log(`[dm] recovered missed message ${message.id}`);
-      await onMessage({
-        id: message.id,
-        content: message.content,
-        author: { id: message.authorId, bot: message.authorBot },
-        channel: { id: message.channelId, type: 1 },
-      });
-    }
-  } catch (error) {
-    console.error("[dm] poll failed", publicError(error, secrets));
-  }
-}
+let audioFlowingSince = Date.now();
+let audioWasFlowing = false;
+setInterval(() => {
+  const flowing = bridge.isFlowing();
+  if (flowing && !audioWasFlowing) audioFlowingSince = Date.now();
+  audioWasFlowing = flowing;
+}, 1000).unref?.();
 
 const processStartedAt = Date.now();
 const voiceChatSkipUntil = new Map<string, number>();
@@ -921,9 +814,13 @@ async function onMessage(message: IncomingMessage): Promise<void> {
     equalizer,
     allowAnyone: existsSync(fileURLToPath(new URL("../data/allow-anyone", import.meta.url))),
     forcedPresence: sideChat ?? undefined,
-    rejoinVoice,
-    leaveVoiceKeepQueue,
+    clearSavedPlayback: () => clearResumeState(resumePath),
   });
+
+  // Remember who to follow when Spotify playback starts from the app (allowed users only).
+  if (!sideChat && isUserAllowed(author.id, ownerId, config.allowedUserIds, false)) {
+    lastCommandUserId = author.id;
+  }
 
   if (sideChat) {
     // Side chat never leaves a pending server choice behind.
@@ -985,14 +882,6 @@ function asSendable(channel: unknown): SendableChannel | null {
 function isDirectMessage(channel: SendableChannel): boolean {
   if (typeof channel.isDMBased === "function") return channel.isDMBased();
   return channel.type === 1 || channel.type === 3 || channel.type === "DM" || channel.type === "GROUP_DM";
-}
-
-function warnIfMissing(binary: string, args: string[], label: string): void {
-  const result = spawnSync(binary, args, { encoding: "utf8", windowsHide: true });
-  if (result.status !== 0) {
-    const setting = label === "ffmpeg" ? "FFMPEG_PATH" : "YT_DLP_PATH";
-    console.warn(`${label} is not runnable (${binary}). Install it or set ${setting} before requesting a song.`);
-  }
 }
 
 function currentPresences(userId: string): VoicePresence[] {
@@ -1156,6 +1045,18 @@ setInterval(() => {
     console.error("[resume] could not save playback for restart", publicError(error, secrets));
   }
 }, 2000).unref?.();
+
+// Soloist and the capture helper are child processes. Windows does not end them with the
+// bot, so stop them on every exit path (start-bot also clears leftovers before a start).
+process.on("exit", () => {
+  bridge.shutdown();
+  capture.stop();
+  soloist.stop();
+  soloistDaemon.stop();
+});
+
+soloistDaemon.start();
+soloist.start();
 
 let shuttingDown = false;
 function shutdownForRestart(signal: string): void {

@@ -9,9 +9,21 @@ export interface AppConfig {
   idleTimeoutMs: number;
   pendingTtlMs: number;
   maxTracks: number;
-  ytDlpPath: string;
-  ffmpegPath: string;
   spotifyMarket: string;
+  /** Spotify Soloist API key (spak_…). Secret: never logged. */
+  soloistApiKey: string;
+  /** soloist.exe path. Empty means tools\\soloist\\soloist.exe, then PATH. */
+  soloistPath: string;
+  /** soloist-capture.exe path. Empty means tools\\soloist-capture.exe. */
+  capturePath: string;
+  /** Name the bot shows in the Spotify app's device list. */
+  soloistDeviceName: string;
+  /** Soloist's own volume at startup, 0-100. The bot's `volume` command is separate. */
+  soloistInitialVolume: number;
+  /** Optional WASAPI endpoint ID so Soloist plays to a specific output instead of the default one. */
+  soloistAudioDevice: string;
+  /** Discord user whose voice channel the bot joins when Spotify starts on it. Empty: first ALLOWED_USER_IDS entry. */
+  followUserId: string;
   selfDeaf: boolean;
   /** Audio-health polling and auto-recovery (media socket / silent output checks). Off by default. */
   audioWatchdog: boolean;
@@ -58,9 +70,14 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     idleTimeoutMs: integerSetting(env.IDLE_TIMEOUT_SECONDS, 180, 0) * 1000,
     pendingTtlMs: integerSetting(env.DISAMBIGUATION_TIMEOUT_SECONDS, 120, 1) * 1000,
     maxTracks: integerSetting(env.MAX_TRACKS, 50, 1),
-    ytDlpPath: env.YT_DLP_PATH?.trim() || "yt-dlp",
-    ffmpegPath: env.FFMPEG_PATH?.trim() || "ffmpeg",
     spotifyMarket: env.SPOTIFY_MARKET?.trim() || "US",
+    soloistApiKey: env.SPOTIFY_SOLOIST_API_KEY?.trim() ?? "",
+    soloistPath: env.SOLOIST_PATH?.trim() ?? "",
+    capturePath: env.SOLOIST_CAPTURE_PATH?.trim() ?? "",
+    soloistDeviceName: env.SOLOIST_DEVICE_NAME?.trim() || "Discord Music Bot",
+    soloistInitialVolume: Math.min(100, integerSetting(env.SOLOIST_INITIAL_VOLUME, 100, 0)),
+    soloistAudioDevice: env.SOLOIST_AUDIO_DEVICE?.trim() ?? "",
+    followUserId: env.FOLLOW_USER_ID?.trim() || parseIdList(env.ALLOWED_USER_IDS)[0] || "",
     selfDeaf: env.SELF_DEAF?.trim().toLowerCase() === "true",
     audioWatchdog: flag(env.AUDIO_WATCHDOG),
     voiceChatPoll: voiceChatPollMode(env.VOICE_CHAT_POLL),

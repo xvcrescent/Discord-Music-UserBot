@@ -4,7 +4,8 @@ import { readEmbeddedPlaylist } from "./embedPlaylist.js";
 export interface SpotifyTrack {
   title: string;
   artist: string;
-  searchQuery: string;
+  /** spotify:track:<id>, or "" when Spotify did not return an id (local files). */
+  uri: string;
 }
 
 interface SpotifyClientOptions {
@@ -21,6 +22,8 @@ interface RawArtist {
 }
 
 interface RawTrack {
+  id?: string;
+  uri?: string;
   name?: string;
   type?: string;
   is_local?: boolean;
@@ -28,8 +31,9 @@ interface RawTrack {
 }
 
 /**
- * Spotify Web API metadata only. This client never requests audio.
- * Audio streams are not part of the Web API, and Spotify audio is not played.
+ * Spotify Web API lookups (client credentials): turns a song name into a track URI and
+ * lists the tracks of an album or playlist so they can be queued. Audio comes from
+ * Spotify Soloist, not from this client.
  */
 export class SpotifyMetadata {
   private readonly fetchImpl: typeof fetch;
@@ -217,8 +221,18 @@ function toSpotifyTrack(raw: RawTrack, fallbackArtists: string[] | null): Spotif
   if (!title) return null;
   const artists = artistNames(raw.artists);
   const artist = (artists.length > 0 ? artists : fallbackArtists ?? []).join(", ");
-  const searchQuery = artist ? `${artist} - ${title}` : title;
-  return { title, artist, searchQuery };
+  return { title, artist, uri: trackUri(raw) };
+}
+
+export function trackUri(raw: { id?: unknown; uri?: unknown }): string {
+  if (typeof raw.uri === "string" && /^spotify:track:[A-Za-z0-9]+$/.test(raw.uri)) return raw.uri;
+  if (typeof raw.id === "string" && /^[A-Za-z0-9]+$/.test(raw.id)) return `spotify:track:${raw.id}`;
+  return "";
+}
+
+/** Readable name for replies. */
+export function spotifyTrackLabel(track: Pick<SpotifyTrack, "title" | "artist">): string {
+  return track.artist ? `${track.artist} — ${track.title}` : track.title;
 }
 
 function pageHasMore(tracks: unknown, collected: number, max: number): boolean {

@@ -20,6 +20,8 @@ export function detectSpotifyTarget(text: string): SpotifyTarget | null {
   return null;
 }
 
-export function isDirectMediaUrl(text: string): boolean {
-  return /^https?:\/\/\S+$/i.test(text.trim());
+/** A web link that is not a Spotify track, album, or playlist (YouTube, artist pages, other sites…). */
+export function isOtherLink(text: string): boolean {
+  const trimmed = text.trim();
+  return /^https?:\/\/\S+$/i.test(trimmed) && detectSpotifyTarget(trimmed) === null;
 }

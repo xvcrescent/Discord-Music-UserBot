@@ -12,7 +12,6 @@ $TokenFile = Join-Path $Root "data\.discord-token"
 function Add-LocalToolsToPath {
   $dirs = @(
     (Join-Path $Root "tools\node"),
-    (Join-Path (Join-Path $Root "tools") "ffmpeg\bin"),
     (Join-Path $Root "tools")
   )
   $head = @()
@@ -69,7 +68,7 @@ function Stop-ChildProcess {
 }
 
 # ---------------------------------------------------------------------------
-# Updates: check GitHub once at launch, and keep yt-dlp.exe fresh.
+# Updates: check GitHub once at launch (the repo and branch come from update.json).
 # Everything here is best-effort. A failure prints one line and the bot starts anyway.
 # ---------------------------------------------------------------------------
 $VersionFile = Join-Path $Root ".version-installed"
@@ -300,43 +299,22 @@ function Invoke-BotUpdateCheck {
   }
 }
 
-function Get-YtDlpVersion([string]$Exe) {
-  $prevEap = $ErrorActionPreference
-  $ErrorActionPreference = "Continue"
-  try {
-    $out = @(& $Exe --version 2>&1 | ForEach-Object { "$_" })
-    if ($out.Count -gt 0) { return ([string]$out[0]).Trim() }
-  } catch {
-  } finally {
-    $ErrorActionPreference = $prevEap
-  }
-  return ""
-}
-
-# Keeps the standalone yt-dlp.exe current. YouTube changes often and old builds get blocked.
-function Update-YtDlpExe {
-  if (Test-SettingOff "YTDLP_AUTO_UPDATE") { return }
-  $exe = Join-Path (Join-Path $Root "tools") "yt-dlp.exe"
-  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return }
-  try {
-    $before = Get-YtDlpVersion $exe
-    $outFile = Join-Path ([System.IO.Path]::GetTempPath()) ("ytdlp-u-" + [Guid]::NewGuid().ToString("N") + ".out")
-    $errFile = $outFile + ".err"
-    $p = Start-Process -FilePath $exe -ArgumentList "-U" -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-    if (-not $p.WaitForExit(60000)) {
-      try { $p.Kill() } catch {}
-    }
-    Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
-    $after = Get-YtDlpVersion $exe
-    if ([string]::IsNullOrWhiteSpace($after)) {
-      Write-Host "[yt-dlp] Update check skipped."
-    } elseif ($before -and $after -ne $before) {
-      Write-Host "[yt-dlp] Updated $before -> $after."
-    } else {
-      Write-Host "[yt-dlp] Version $after."
-    }
-  } catch {
-    Write-Host "[yt-dlp] Update check skipped."
+# Spotify Soloist and the capture helper are child processes of the bot. If the bot was
+# killed hard, they can be left running and keep Soloist's data folder locked. Only
+# processes started from this folder's tools are stopped.
+function Stop-LeftoverSoloist {
+  $tools = Join-Path $Root "tools"
+  foreach ($name in @("soloist", "soloist-capture")) {
+    try {
+      foreach ($p in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+        $path = $null
+        try { $path = $p.Path } catch {}
+        if ($path -and $path.StartsWith($tools, [System.StringComparison]::OrdinalIgnoreCase)) {
+          Write-SupervisorLog "stopping leftover $name (pid $($p.Id))"
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        }
+      }
+    } catch {}
   }
 }
 
@@ -360,7 +338,6 @@ try {
   } else {
     Invoke-BotUpdateCheck
   }
-  Update-YtDlpExe
   Write-Host ""
 
   while (-not $script:Stopping) {
@@ -382,6 +359,7 @@ try {
       exit 1
     }
 
+    Stop-LeftoverSoloist
     $started = Get-Date
     Write-SupervisorLog "starting bot"
 

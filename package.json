@@ -2,13 +2,14 @@
   "name": "dm-music-player",
   "private": true,
   "version": "1.0.0",
-  "description": "DM-driven music player that logs in as a Discord user account and streams YouTube audio into that user's voice channel.",
+  "description": "Spotify Connect music player for Discord: logs in as a Discord user account, shows up as a Spotify device (Spotify Soloist), and plays what you pick in Spotify into your voice channel. Controlled by DMs.",
   "type": "module",
   "engines": {
     "node": ">=22.12"
   },
   "scripts": {
     "start": "tsx src/index.ts",
+    "spotify:login": "tsx src/spotify/loginCli.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

@@ -1,23 +1,30 @@
-import { copyFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import type { Track, VoicePresence } from "../types.js";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import type { VoicePresence } from "../types.js";
 
+/**
+ * What a restart restores. Spotify keeps the queue and position itself (Soloist stores its
+ * own session), so the bot only remembers which voice channel it was in and whether
+ * Spotify was playing.
+ */
 export interface ResumeState {
   /** Discord user id of the account that saved this state. Missing in files from older versions. */
   savedByUserId?: string;
   savedAt: number;
-  seekSeconds: number;
   presence: VoicePresence;
-  current: Track;
-  upcoming: Track[];
-  paused?: boolean;
+  /** Spotify was playing on this bot when the state was saved. */
+  playing: boolean;
 }
 
 export function readResumeState(filePath: string): ResumeState | null {
   try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as ResumeState;
-    if (!parsed?.presence?.channelId || !parsed.current?.title) return null;
-    return parsed;
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<ResumeState>;
+    if (!parsed?.presence?.channelId || !parsed.presence.guildId) return null;
+    return {
+      savedByUserId: typeof parsed.savedByUserId === "string" ? parsed.savedByUserId : undefined,
+      savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
+      presence: parsed.presence,
+      playing: parsed.playing === true,
+    };
   } catch {
     return null;
   }
@@ -35,20 +42,6 @@ export function clearResumeState(filePath: string): void {
   } catch {
     // already gone
   }
-}
-
-/**
- * Continue from the position saved at shutdown.
- * Do not add the time the process was offline: that gap was silence, and the
- * timestamp to preserve is the one at restart.
- */
-export function resumedTracks(state: ResumeState): Track[] {
-  const seek = Math.max(0, state.seekSeconds);
-  // Every restored track is silent: no "Now playing" and no error posts, including queued ones.
-  return [
-    { ...state.current, seekSeconds: seek, announce: false, silent: true },
-    ...state.upcoming.map((track) => ({ ...track, announce: false, silent: true })),
-  ];
 }
 
 export const OTHER_ACCOUNT_RESUME_LOG = "[resume] saved state belongs to another account; starting fresh";
@@ -71,30 +64,30 @@ export function savedStateOwner(
 }
 
 export interface StartupResumePlan {
-  /** Which saved state to continue, if any. */
-  resumeFrom: "resume" | "now-playing" | null;
-  discardResume: boolean;
-  discardNowPlaying: boolean;
+  /** Rejoin the saved voice channel (silently: no DMs, no channel posts). */
+  resume: boolean;
+  /** Delete the saved file without using it. */
+  discard: boolean;
   /** True when something was thrown away because it belongs to another account. */
   otherAccount: boolean;
 }
 
+/**
+ * `legacy` is any file the YouTube version left behind (now-playing.json). Those can never
+ * be resumed here; they are deleted, and count as another account's state when they lack a
+ * matching id, so a new account still starts fresh.
+ */
 export function planStartupResume(input: {
   currentUserId: string | null | undefined;
   resume: { savedByUserId?: unknown } | null;
-  nowPlaying: { savedByUserId?: unknown } | null;
-}): StartupResumePlan {
-  const resumeOwner = savedStateOwner(input.resume, input.currentUserId);
-  const nowPlayingOwner = savedStateOwner(input.nowPlaying, input.currentUserId);
-  const discardResume = resumeOwner === "other-account";
-  const discardNowPlaying = nowPlayingOwner === "other-account";
-  const resumeFrom =
-    resumeOwner === "same-account" ? "resume" : nowPlayingOwner === "same-account" ? "now-playing" : null;
-  return { resumeFrom, discardResume, discardNowPlaying, otherAccount: discardResume || discardNowPlaying };
-}
-
-export function copyResumeAudio(sourcePath: string, destinationPath: string): string | null {
-  if (!path.isAbsolute(sourcePath) || !existsSync(sourcePath)) return null;
-  copyFileSync(sourcePath, destinationPath);
-  return destinationPath;
+  legacy?: { savedByUserId?: unknown } | null;
+}): StartupResumePlan & { discardLegacy: boolean } {
+  const owner = savedStateOwner(input.resume, input.currentUserId);
+  const legacyOwner = savedStateOwner(input.legacy ?? null, input.currentUserId);
+  return {
+    resume: owner === "same-account",
+    discard: owner === "other-account",
+    discardLegacy: legacyOwner !== "missing",
+    otherAccount: owner === "other-account" || legacyOwner === "other-account",
+  };
 }

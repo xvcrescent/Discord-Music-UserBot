@@ -7,7 +7,6 @@ import {
   clearResumeState,
   planStartupResume,
   readResumeState,
-  resumedTracks,
   savedStateOwner,
   writeResumeState,
   type ResumeState,
@@ -20,43 +19,9 @@ const presence = {
   channelName: "General",
 };
 
-function state(seekSeconds: number): ResumeState {
-  return {
-    savedAt: 1_000,
-    seekSeconds,
-    presence,
-    current: {
-      title: "Stop and Stare",
-      artist: "YQ",
-      searchQuery: "Stop and Stare",
-      directUrl: "/tmp/audio",
-      requestedBy: "1",
-      replyChannelId: "2",
-      announce: true,
-    },
-    upcoming: [
-      {
-        title: "Next",
-        artist: null,
-        searchQuery: "Next",
-        directUrl: null,
-        requestedBy: "1",
-        replyChannelId: "2",
-        announce: true,
-      },
-    ],
-  };
+function state(playing: boolean): ResumeState {
+  return { savedAt: 1_000, presence, playing };
 }
-
-describe("resume after restart", () => {
-  it("keeps the timestamp saved at shutdown and does not add offline time", () => {
-    const tracks = resumedTracks(state(42.5));
-    expect(tracks[0]?.seekSeconds).toBe(42.5);
-    expect(tracks[0]?.announce).toBe(false);
-    expect(tracks.map((track) => track.title)).toEqual(["Stop and Stare", "Next"]);
-  });
-});
-
 
 const OLD_ACCOUNT = "1578358719639584850";
 const NEW_ACCOUNT = "1580211329111691309";
@@ -84,46 +49,43 @@ describe("saved playback belongs to the logged-in account", () => {
 });
 
 describe("startup resume plan", () => {
-  it("starts fresh when resume.json and now-playing.json were saved by another account", () => {
+  it("starts fresh when resume.json and the old now-playing.json were saved by another account", () => {
     const plan = planStartupResume({
       currentUserId: NEW_ACCOUNT,
       resume: { savedByUserId: OLD_ACCOUNT },
-      nowPlaying: { savedByUserId: OLD_ACCOUNT },
+      legacy: { savedByUserId: OLD_ACCOUNT },
     });
-    expect(plan).toEqual({ resumeFrom: null, discardResume: true, discardNowPlaying: true, otherAccount: true });
+    expect(plan).toEqual({ resume: false, discard: true, discardLegacy: true, otherAccount: true });
   });
 
   it("starts fresh when saved state has no account id", () => {
-    const plan = planStartupResume({ currentUserId: NEW_ACCOUNT, resume: {}, nowPlaying: {} });
-    expect(plan.resumeFrom).toBeNull();
-    expect(plan.discardResume).toBe(true);
-    expect(plan.discardNowPlaying).toBe(true);
+    const plan = planStartupResume({ currentUserId: NEW_ACCOUNT, resume: {}, legacy: {} });
+    expect(plan.resume).toBe(false);
+    expect(plan.discard).toBe(true);
+    expect(plan.otherAccount).toBe(true);
   });
 
   it("does nothing on a clean install", () => {
-    const plan = planStartupResume({ currentUserId: NEW_ACCOUNT, resume: null, nowPlaying: null });
-    expect(plan).toEqual({ resumeFrom: null, discardResume: false, discardNowPlaying: false, otherAccount: false });
+    const plan = planStartupResume({ currentUserId: NEW_ACCOUNT, resume: null, legacy: null });
+    expect(plan).toEqual({ resume: false, discard: false, discardLegacy: false, otherAccount: false });
   });
 
-  it("resumes resume.json saved by the same account", () => {
-    const plan = planStartupResume({
-      currentUserId: NEW_ACCOUNT,
-      resume: { savedByUserId: NEW_ACCOUNT },
-      nowPlaying: null,
-    });
-    expect(plan.resumeFrom).toBe("resume");
+  it("rejoins from resume.json saved by the same account", () => {
+    const plan = planStartupResume({ currentUserId: NEW_ACCOUNT, resume: { savedByUserId: NEW_ACCOUNT } });
+    expect(plan.resume).toBe(true);
+    expect(plan.discard).toBe(false);
     expect(plan.otherAccount).toBe(false);
   });
 
-  it("falls back to now-playing.json saved by the same account and drops a foreign resume.json", () => {
+  it("always deletes the YouTube version's now-playing.json, even from the same account", () => {
     const plan = planStartupResume({
       currentUserId: NEW_ACCOUNT,
-      resume: { savedByUserId: OLD_ACCOUNT },
-      nowPlaying: { savedByUserId: NEW_ACCOUNT },
+      resume: null,
+      legacy: { savedByUserId: NEW_ACCOUNT },
     });
-    expect(plan.resumeFrom).toBe("now-playing");
-    expect(plan.discardResume).toBe(true);
-    expect(plan.discardNowPlaying).toBe(false);
+    expect(plan.resume).toBe(false);
+    expect(plan.discardLegacy).toBe(true);
+    expect(plan.otherAccount).toBe(false);
   });
 
   it("uses the agreed log line", () => {
@@ -131,48 +93,49 @@ describe("startup resume plan", () => {
   });
 });
 
-describe("resume.json account id on disk", () => {
-  it("round-trips savedByUserId and the discarded file is deleted", () => {
+describe("resume.json on disk", () => {
+  it("round-trips the account id and playing flag, and the discarded file is deleted", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "resume-account-"));
     const file = path.join(dir, "resume.json");
-    writeResumeState(file, { ...state(5), savedByUserId: OLD_ACCOUNT });
+    writeResumeState(file, { ...state(true), savedByUserId: OLD_ACCOUNT });
     const loaded = readResumeState(file);
     expect(loaded?.savedByUserId).toBe(OLD_ACCOUNT);
-    const plan = planStartupResume({ currentUserId: NEW_ACCOUNT, resume: loaded, nowPlaying: null });
-    expect(plan.resumeFrom).toBeNull();
-    if (plan.discardResume) clearResumeState(file);
+    expect(loaded?.playing).toBe(true);
+    const plan = planStartupResume({ currentUserId: NEW_ACCOUNT, resume: loaded });
+    expect(plan.resume).toBe(false);
+    if (plan.discard) clearResumeState(file);
     expect(existsSync(file)).toBe(false);
   });
 
   it("an old resume.json without savedByUserId is discarded for any account", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "resume-legacy-"));
     const file = path.join(dir, "resume.json");
-    writeFileSync(file, JSON.stringify(state(5)));
+    writeFileSync(file, JSON.stringify(state(false)));
     const loaded = readResumeState(file);
     expect(loaded).not.toBeNull();
-    expect(planStartupResume({ currentUserId: OLD_ACCOUNT, resume: loaded, nowPlaying: null }).resumeFrom).toBeNull();
+    expect(planStartupResume({ currentUserId: OLD_ACCOUNT, resume: loaded }).resume).toBe(false);
+  });
+
+  it("reads a YouTube-era resume.json (queue fields) without crashing and treats it as not playing", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "resume-youtube-"));
+    const file = path.join(dir, "resume.json");
+    writeFileSync(
+      file,
+      JSON.stringify({ savedByUserId: NEW_ACCOUNT, savedAt: 5, seekSeconds: 12, presence, current: { title: "x" }, upcoming: [] }),
+    );
+    expect(readResumeState(file)).toEqual({ savedByUserId: NEW_ACCOUNT, savedAt: 5, presence, playing: false });
   });
 });
 
-/** Body of a top-level `onX: (track...) => { ... },` callback in src/index.ts. */
-function indexCallbackBody(name: "onStart" | "onError"): string {
-  const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
-  const start = source.indexOf(`  ${name}: (track`);
-  expect(start).toBeGreaterThan(-1);
-  const end = source.indexOf("\n  },\n", start);
-  return source.slice(start, end);
-}
-
 describe("automatic resume is silent", () => {
-  it("marks the current and queued tracks silent so nothing is posted", () => {
-    const tracks = resumedTracks(state(10));
-    expect(tracks.every((track) => track.silent === true && track.announce === false)).toBe(true);
-  });
-
-  it("only skips \"Now playing\" for silent tracks; their failures are still posted", () => {
-    expect(indexCallbackBody("onStart")).toContain("if (track.silent) return;");
-    const onError = indexCallbackBody("onError");
-    expect(onError).not.toContain("silent");
-    expect(onError).toContain("`Couldn't play ${trackLabel(track)}. ${publicError(error, secrets)}`");
+  it("the startup resume in src/index.ts never sends a message", () => {
+    const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+    const start = source.indexOf("function resumeSavedPlayback(): void {");
+    const end = source.indexOf("\n}\n", start);
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, end);
+    expect(body).toContain("OTHER_ACCOUNT_RESUME_LOG");
+    expect(body).not.toContain("notify(");
+    expect(body).not.toContain(".send(");
   });
 });

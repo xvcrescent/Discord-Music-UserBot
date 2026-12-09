@@ -62,8 +62,8 @@ function embedTrack(item: unknown): SpotifyTrack | null {
   const title = typeof item.title === "string" ? item.title.trim() : "";
   if (!title) return null;
   const artist = typeof item.subtitle === "string" ? item.subtitle.replace(/\s+/g, " ").trim() : "";
-  const searchQuery = artist ? `${artist} - ${title}` : title;
-  return { title, artist, searchQuery };
+  const uri = typeof item.uri === "string" && /^spotify:track:[A-Za-z0-9]+$/.test(item.uri) ? item.uri : "";
+  return { title, artist, uri };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
