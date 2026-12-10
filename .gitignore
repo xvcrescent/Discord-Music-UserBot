@@ -33,3 +33,7 @@ bot.log*
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Discord API request log (and its rotated copy)
+API.log
+API.log.*

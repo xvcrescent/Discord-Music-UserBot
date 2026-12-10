@@ -142,3 +142,15 @@ When a new song starts on the Spotify device, including songs you pick in the Sp
 - **Startup:** the first playback state after the bot starts is only announced if that song is playing and the bot is in voice.
 - **Not in voice:** nothing is sent while the bot isn't in a voice channel or Discord isn't connected. If the bot joins within a minute (auto-join), the held message is sent then.
 - **No double posts:** if a DM or side-chat command already replied with the song ("Playing Artist — Song in …", "Skipped. Next up: Artist — Song."), no extra now-playing message is sent. `previous` replies "Went back.", which doesn't name the song, so it is followed by "Now playing …".
+
+## API.log (Discord request log)
+
+The bot writes one line to `API.log` in the bot folder (next to `bot.log`) for every request it sends to Discord:
+
+- **REST**: every HTTP call, from the selfbot library and from the bot itself. Node's fetch/undici diagnostics channels are used, at the lowest layer, so both are covered.
+- **GATEWAY**: every message sent on the main gateway websocket, including heartbeats, identify/resume, and voice state updates.
+- **VOICE-GW**: every message sent on the voice gateway.
+
+Each line has a local ISO timestamp, the type, the method and route (or the gateway opcode name), the status and duration, a running total with a breakdown by type, and the count over the last 60 seconds. HTTP 429 responses are flagged with `*** 429 RATE LIMITED ***`.
+
+Only the method, route, and opcode are recorded. Headers (including Authorization), bodies, and identify/resume payload contents are never read into the log, and anything token-like is redacted. The file is appended across restarts, with a `START` line each time the bot starts. At about 10 MB it rotates to `API.log.1`. Writes are buffered and asynchronous, so logging never blocks playback. `API.log` and `API.log.1` are gitignored.
