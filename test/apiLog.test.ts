@@ -67,7 +67,7 @@ describe("API.log writer", () => {
   it("logs one line per request with totals, per-minute count, and a 429 flag", async () => {
     const t = tempLog();
     const writer = new ApiLogWriter({ filePath: t.file, rotatedPath: t.rotated, flushMs: 5 });
-    writer.startupMarker(42);
+    writer.startupMarkerSync(42);
     const at = new Date();
     writer.record({ type: "REST", method: "GET", target: "/api/v10/users/@me", status: 200, durationMs: 83.4, at });
     writer.record({ type: "GATEWAY", method: "VOICE_STATE_UPDATE", target: "gateway.discord.gg", status: null, durationMs: null, at });
@@ -84,7 +84,7 @@ describe("API.log writer", () => {
     const t = tempLog();
     writeFileSync(t.file, "old line\n");
     const writer = new ApiLogWriter({ filePath: t.file });
-    writer.startupMarker(1);
+    writer.startupMarkerSync(1);
     await writer.flush();
     const text = readFileSync(t.file, "utf8");
     expect(text.startsWith("old line\n")).toBe(true);
@@ -112,7 +112,11 @@ describe("API.log writer", () => {
   });
 
   it("does not throw when the log path is not writable", async () => {
-    const writer = new ApiLogWriter({ filePath: "/proc/definitely/not/writable/API.log" });
+    // A file where a directory is needed. (Node's recursive mkdir hangs forever under /proc on Linux.)
+    const t = tempLog();
+    const blocker = path.join(t.dir, "blocker");
+    writeFileSync(blocker, "x");
+    const writer = new ApiLogWriter({ filePath: path.join(blocker, "dir", "API.log"), report: () => undefined });
     expect(() => writer.record({ type: "REST", method: "GET", target: "/", status: 200, durationMs: 1 })).not.toThrow();
     await expect(writer.flush()).resolves.toBeUndefined();
   });
@@ -177,7 +181,7 @@ describe("Discord hooks", () => {
       sent.push(data);
     }
     await writer.flush();
-    uninstall();
+    uninstall.uninstall();
     const text = existsSync(t.file) ? readFileSync(t.file, "utf8") : "";
     expect(text).toContain("GATEWAY  IDENTIFY gateway.discord.gg");
     expect(text).toContain("GATEWAY  VOICE_STATE_UPDATE gateway.discord.gg");
@@ -186,5 +190,82 @@ describe("Discord hooks", () => {
     expect(text).not.toContain(FAKE_DISCORD_TOKEN);
     expect(text).not.toContain("voice-secret-token");
     expect(text).toMatch(/total=3 /);
+  });
+});
+
+describe("API.log self-diagnosis and fallbacks", () => {
+  it("writes the startup marker synchronously and reports the path", () => {
+    const t = tempLog();
+    const reports: string[] = [];
+    const writer = new ApiLogWriter({ filePath: t.file, report: (line) => reports.push(line) });
+    writer.startupMarkerSync(7);
+    expect(readFileSync(t.file, "utf8")).toMatch(/START --- bot started \(pid 7\)/);
+    expect(reports[0]).toBe(`[api-log] writing to ${t.file}`);
+    expect(reports[1]).toBe(`[api-log] first write ok: ${t.file}`);
+  });
+
+  it("falls back to data\\API.log when the bot folder can't be written", async () => {
+    const t = tempLog();
+    // A file where a directory is expected makes every write below it fail.
+    const blocker = path.join(t.dir, "blocker");
+    writeFileSync(blocker, "x");
+    const primary = path.join(blocker, "API.log");
+    const fallback = path.join(t.dir, "data", "API.log");
+    const reports: string[] = [];
+    const writer = new ApiLogWriter({ filePath: primary, fallbackPaths: [fallback], report: (line) => reports.push(line) });
+    writer.startupMarkerSync(1);
+    expect(readFileSync(fallback, "utf8")).toContain("START --- bot started");
+    expect(reports.some((line) => /^\[api-log\] write failed: E(NOTDIR|EXIST)/.test(line))).toBe(true);
+    expect(reports).toContain(`[api-log] switched to ${fallback}`);
+    expect(writer.currentPath()).toBe(fallback);
+    writer.record({ type: "REST", method: "GET", target: "/api/v10/users/@me", status: 200, durationMs: 5 });
+    await writer.flush();
+    expect(readFileSync(fallback, "utf8")).toContain("GET /api/v10/users/@me");
+  });
+
+  it("rotates on the fallback path", async () => {
+    const t = tempLog();
+    const blocker = path.join(t.dir, "blocker");
+    writeFileSync(blocker, "x");
+    const fallback = path.join(t.dir, "data", "API.log");
+    const writer = new ApiLogWriter({
+      filePath: path.join(blocker, "API.log"),
+      fallbackPaths: [fallback],
+      maxBytes: 400,
+      report: () => undefined,
+    });
+    writer.startupMarkerSync(1);
+    for (let i = 0; i < 6; i += 1) {
+      writer.record({ type: "GATEWAY", method: "HEARTBEAT", target: "gateway.discord.gg", status: null, durationMs: null });
+      await writer.flush();
+    }
+    expect(existsSync(`${fallback}.1`)).toBe(true);
+  });
+
+  it("rate-limits repeated write errors to one per minute", async () => {
+    const t = tempLog();
+    const blocker = path.join(t.dir, "blocker");
+    writeFileSync(blocker, "x");
+    const reports: string[] = [];
+    const writer = new ApiLogWriter({
+      filePath: path.join(blocker, "API.log"),
+      errorReportMs: 60_000,
+      report: (line) => reports.push(line),
+    });
+    writer.startupMarkerSync(1);
+    for (let i = 0; i < 3; i += 1) {
+      writer.record({ type: "REST", method: "GET", target: "/x", status: 200, durationMs: 1 });
+      await writer.flush();
+    }
+    const failures = reports.filter((line) => line.startsWith("[api-log] write failed"));
+    expect(failures).toHaveLength(1);
+  });
+
+  it("lists fallback locations in order", async () => {
+    const { fallbackLogPaths } = await import("../src/logging/apiLogSetup.js");
+    const paths = fallbackLogPaths("/bot", { LOCALAPPDATA: "C:\\Users\\Admin\\AppData\\Local" });
+    expect(paths[0]).toBe(path.join("/bot", "data", "API.log"));
+    expect(paths[1]).toBe(path.join("C:\\Users\\Admin\\AppData\\Local", "DiscordMusicBot", "API.log"));
+    expect(paths[2]).toMatch(/DiscordMusicBot[\\/]API\.log$/);
   });
 });

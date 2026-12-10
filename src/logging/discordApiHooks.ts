@@ -101,16 +101,16 @@ type SendFn = (this: unknown, data: unknown, ...rest: unknown[]) => unknown;
  * Wraps WebSocket.prototype.send on the `ws` package the selfbot uses for the main
  * gateway and the voice gateway. Only the opcode and host are logged.
  */
-export function installGatewayHook(writer: ApiLogWriter): () => void {
+export function installGatewayHook(writer: ApiLogWriter): { uninstall: () => void; installed: boolean } {
   const require = createRequire(import.meta.url);
   let WebSocketClass: { prototype: { send: SendFn } };
   try {
     WebSocketClass = require("ws") as { prototype: { send: SendFn } };
   } catch {
-    return () => undefined;
+    return { uninstall: () => undefined, installed: false };
   }
   const proto = WebSocketClass.prototype as { send: SendFn; __apiLogPatched?: boolean };
-  if (proto.__apiLogPatched) return () => undefined;
+  if (proto.__apiLogPatched) return { uninstall: () => undefined, installed: true };
   const original = proto.send;
   const patched: SendFn = function (this: unknown, data: unknown, ...rest: unknown[]) {
     try {
@@ -131,10 +131,11 @@ export function installGatewayHook(writer: ApiLogWriter): () => void {
   };
   proto.send = patched;
   proto.__apiLogPatched = true;
-  return () => {
+  const uninstall = () => {
     if (proto.send === patched) {
       proto.send = original;
       proto.__apiLogPatched = false;
     }
   };
+  return { uninstall, installed: true };
 }

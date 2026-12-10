@@ -154,3 +154,13 @@ The bot writes one line to `API.log` in the bot folder (next to `bot.log`) for e
 Each line has a local ISO timestamp, the type, the method and route (or the gateway opcode name), the status and duration, a running total with a breakdown by type, and the count over the last 60 seconds. HTTP 429 responses are flagged with `*** 429 RATE LIMITED ***`.
 
 Only the method, route, and opcode are recorded. Headers (including Authorization), bodies, and identify/resume payload contents are never read into the log, and anything token-like is redacted. The file is appended across restarts, with a `START` line each time the bot starts. At about 10 MB it rotates to `API.log.1`. Writes are buffered and asynchronous, so logging never blocks playback. `API.log` and `API.log.1` are gitignored.
+
+**Startup check.** At startup the bot writes a `START` line right away (synchronously) and prints a few `[api-log]` lines to the console, which `start-bot.ps1` copies into `bot.log`:
+
+```
+[api-log] writing to C:\...\Discord Self Music Bot\API.log
+[api-log] first write ok: C:\...\Discord Self Music Bot\API.log
+[api-log] hooks installed: REST (undici diagnostics)=yes, gateway/voice (ws send)=yes
+```
+
+If the bot folder can't be written (for example Windows Controlled Folder Access or antivirus blocking `node.exe`), it prints `[api-log] write failed: <code> <message> (<path>)` and tries, in order, `data\API.log`, `%LOCALAPPDATA%\DiscordMusicBot\API.log`, and the temp folder. It prints `[api-log] switched to <path>` for the one it uses. Rotation to `API.log.1` works in whichever location is used. Later write errors are printed at most once a minute, with a count of the ones left out.

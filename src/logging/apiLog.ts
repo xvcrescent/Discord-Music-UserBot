@@ -1,5 +1,6 @@
-import { appendFileSync } from "node:fs";
-import { appendFile, rename, stat, unlink } from "node:fs/promises";
+import { appendFileSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { appendFile, mkdir, rename, stat, unlink } from "node:fs/promises";
+import path from "node:path";
 
 export type ApiRequestType = "REST" | "GATEWAY" | "VOICE-GW";
 
@@ -25,6 +26,17 @@ export interface ApiLogWriterOptions {
   flushMs?: number;
   /** Secrets (tokens, keys) that must never appear in the log. */
   secrets?: readonly string[];
+  /** Tried in order when writing to `filePath` fails (for example Controlled Folder Access). */
+  fallbackPaths?: readonly string[];
+  /** Where diagnostics go. Defaults to console.log, which start-bot.ps1 copies into bot.log. */
+  report?: (line: string) => void;
+  /** Minimum time between repeated write-error messages. */
+  errorReportMs?: number;
+}
+
+export interface LogTarget {
+  filePath: string;
+  rotatedPath: string;
 }
 
 const TEN_MB = 10 * 1024 * 1024;
@@ -163,9 +175,22 @@ export function localIso(date: Date): string {
   );
 }
 
+/** One log location. The rotated copy sits next to it as API.log.1. */
+export function logTarget(filePath: string): LogTarget {
+  return { filePath, rotatedPath: `${filePath}.1` };
+}
+
+function errorText(error: unknown): string {
+  const e = error as { code?: string; message?: string } | null;
+  const message = (e?.message ?? String(error)).replace(/\s+/g, " ").trim();
+  const code = e?.code && !message.startsWith(`${e.code}`) ? `${e.code} ` : "";
+  return `${code}${message}`;
+}
+
 /**
  * Buffered, asynchronous API.log writer. Logging never throws and never blocks callers:
  * lines are queued and appended in the background. Rotates to API.log.1 at ~10 MB.
+ * When a location can't be written, it moves to the next fallback and says so on the console.
  */
 export class ApiLogWriter {
   private queue: string[] = [];
@@ -173,19 +198,98 @@ export class ApiLogWriter {
   private writing: Promise<void> = Promise.resolve();
   private size: number | null = null;
   private dropped = 0;
+  private readonly targets: LogTarget[];
+  private targetIndex = 0;
+  private firstWriteReported = false;
+  private lastErrorReportAt = Number.NEGATIVE_INFINITY;
+  private suppressedErrors = 0;
+  private retryRounds = 0;
   readonly totals: Record<ApiRequestType, number> = { REST: 0, GATEWAY: 0, "VOICE-GW": 0 };
   readonly rateLimited = { count: 0 };
   private recent: number[] = [];
 
-  constructor(private readonly options: ApiLogWriterOptions) {}
+  constructor(private readonly options: ApiLogWriterOptions) {
+    const seen = new Set<string>();
+    this.targets = [];
+    for (const filePath of [options.filePath, ...(options.fallbackPaths ?? [])]) {
+      const key = path.resolve(filePath).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      this.targets.push(
+        filePath === options.filePath && options.rotatedPath
+          ? { filePath, rotatedPath: options.rotatedPath }
+          : logTarget(filePath),
+      );
+    }
+  }
 
   private get maxBytes(): number {
     return this.options.maxBytes ?? TEN_MB;
   }
 
-  /** Queues the startup marker. */
-  startupMarker(pid = process.pid): void {
-    this.enqueue(`${localIso(new Date())} START --- bot started (pid ${pid})`);
+  /** The log file currently in use. */
+  currentPath(): string {
+    return this.targets[this.targetIndex]!.filePath;
+  }
+
+  private report(line: string): void {
+    try {
+      (this.options.report ?? ((text: string) => console.log(text)))(line);
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Writes the startup marker synchronously so a failure shows up right away. Prints
+   * `[api-log] writing to <path>` and whether the first write worked.
+   */
+  startupMarkerSync(pid = process.pid): void {
+    const line = `${localIso(new Date())} START --- bot started (pid ${pid})`;
+    this.report(`[api-log] writing to ${this.currentPath()}`);
+    const failures: string[] = [];
+    while (this.targetIndex < this.targets.length) {
+      const target = this.targets[this.targetIndex]!;
+      try {
+        mkdirSync(path.dirname(target.filePath), { recursive: true });
+        const before = this.fileSizeSync(target.filePath);
+        if (before > 0 && before + Buffer.byteLength(`${line}\n`) > this.maxBytes) this.rotateSync(target);
+        appendFileSync(target.filePath, `${line}\n`, "utf8");
+        this.size = this.fileSizeSync(target.filePath);
+        this.retryRounds = 0;
+        this.firstWriteReported = true;
+        if (failures.length > 0) this.report(`[api-log] switched to ${target.filePath}`);
+        this.report(`[api-log] first write ok: ${target.filePath}`);
+        return;
+      } catch (error) {
+        failures.push(`${target.filePath}: ${errorText(error)}`);
+        this.reportWriteError(error, target, true);
+        this.targetIndex += 1;
+      }
+    }
+    // Nothing worked. Keep queueing; later flushes retry, starting from the first location.
+    this.targetIndex = 0;
+    this.queue.unshift(line);
+    this.report("[api-log] could not write the startup marker anywhere; will keep retrying");
+    this.scheduleRetry();
+  }
+
+  private fileSizeSync(filePath: string): number {
+    try {
+      return statSync(filePath).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  private rotateSync(target: LogTarget): void {
+    try {
+      try { unlinkSync(target.rotatedPath); } catch { /* none */ }
+      renameSync(target.filePath, target.rotatedPath);
+      this.size = 0;
+    } catch {
+      // keep appending to the current file
+    }
   }
 
   record(entry: ApiLogEntry): void {
@@ -241,38 +345,94 @@ export class ApiLogWriter {
     return this.writing;
   }
 
+  private reportWriteError(error: unknown, target: LogTarget, force = false): void {
+    const now = Date.now();
+    const gap = this.options.errorReportMs ?? 60_000;
+    if (!force && now - this.lastErrorReportAt < gap) {
+      this.suppressedErrors += 1;
+      return;
+    }
+    const more = this.suppressedErrors > 0 ? ` (${this.suppressedErrors} more since the last message)` : "";
+    this.suppressedErrors = 0;
+    this.lastErrorReportAt = now;
+    this.report(`[api-log] write failed: ${errorText(error)} (${target.filePath})${more}`);
+  }
+
+  private noteFirstWrite(target: LogTarget): void {
+    if (this.firstWriteReported) return;
+    this.firstWriteReported = true;
+    this.report(`[api-log] first write ok: ${target.filePath}`);
+  }
+
   private async writeQueued(): Promise<void> {
     if (this.queue.length === 0) return;
     const lines = this.queue;
     this.queue = [];
     const text = `${lines.join("\n")}\n`;
     const bytes = Buffer.byteLength(text);
-    try {
-      if (this.size === null) {
-        this.size = await stat(this.options.filePath).then((s) => s.size).catch(() => 0);
+    // Try the current location, then each later fallback. Earlier locations are not retried
+    // until the process restarts, so the log doesn't jump back and forth.
+    while (this.targetIndex < this.targets.length) {
+      const target = this.targets[this.targetIndex]!;
+      try {
+        await mkdir(path.dirname(target.filePath), { recursive: true });
+        if (this.size === null) {
+          this.size = await stat(target.filePath).then((s) => s.size).catch(() => 0);
+        }
+        if (this.size > 0 && this.size + bytes > this.maxBytes) {
+          await unlink(target.rotatedPath).catch(() => undefined);
+          await rename(target.filePath, target.rotatedPath).catch(() => undefined);
+          this.size = 0;
+        }
+        await appendFile(target.filePath, text, "utf8");
+        this.size += bytes;
+        this.retryRounds = 0;
+        this.noteFirstWrite(target);
+        return;
+      } catch (error) {
+        this.reportWriteError(error, target);
+        this.targetIndex += 1;
+        this.size = null;
+        if (this.targetIndex < this.targets.length) {
+          this.report(`[api-log] switched to ${this.targets[this.targetIndex]!.filePath}`);
+        }
       }
-      if (this.size > 0 && this.size + bytes > this.maxBytes) {
-        const rotated = this.options.rotatedPath ?? `${this.options.filePath}.1`;
-        await unlink(rotated).catch(() => undefined);
-        await rename(this.options.filePath, rotated).catch(() => undefined);
-        this.size = 0;
-      }
-      await appendFile(this.options.filePath, text, "utf8");
-      this.size += bytes;
-    } catch {
-      // disk error: drop these lines rather than crash
     }
+    // Every location failed. Keep the lines for the next flush, which starts over from the
+    // first location, unless the queue is already full.
+    if (this.queue.length + lines.length <= MAX_QUEUED_LINES) this.queue = [...lines, ...this.queue];
+    this.targetIndex = 0;
+    this.scheduleRetry();
   }
 
-  /** Best effort at exit: synchronous append of whatever is queued. */
+  private scheduleRetry(): void {
+    if (this.timer) return;
+    // Doubles after each failed round, up to 5 minutes, so a folder that can't be written
+    // doesn't retry every few seconds forever.
+    const base = Math.max(1000, this.options.flushMs ?? 500) * 10;
+    const delay = Math.min(base * 2 ** this.retryRounds, 5 * 60_000);
+    this.retryRounds += 1;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.flush();
+    }, delay);
+    this.timer.unref?.();
+  }
+
+  /** Best effort at exit: synchronous append of whatever is queued, trying fallbacks. */
   flushSyncOnExit(): void {
     if (this.queue.length === 0) return;
     const text = `${this.queue.join("\n")}\n`;
     this.queue = [];
-    try {
-      appendFileSync(this.options.filePath, text, "utf8");
-    } catch {
-      // ignore
+    for (let index = this.targetIndex; index < this.targets.length; index += 1) {
+      const target = this.targets[index]!;
+      try {
+        mkdirSync(path.dirname(target.filePath), { recursive: true });
+        appendFileSync(target.filePath, text, "utf8");
+        return;
+      } catch {
+        // try the next location
+      }
     }
   }
 }
