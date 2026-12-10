@@ -164,3 +164,5 @@ Only the method, route, and opcode are recorded. Headers (including Authorizatio
 ```
 
 If the bot folder can't be written (for example Windows Controlled Folder Access or antivirus blocking `node.exe`), it prints `[api-log] write failed: <code> <message> (<path>)` and tries, in order, `data\API.log`, `%LOCALAPPDATA%\DiscordMusicBot\API.log`, and the temp folder. It prints `[api-log] switched to <path>` for the one it uses. Rotation to `API.log.1` works in whichever location is used. Later write errors are printed at most once a minute, with a count of the ones left out.
+
+`src/index.ts` loads the logger with a side-effect import, `import "./logging/apiLogSetup.js";`, as its first line. Don't change it to a named import such as `import { apiLogWriter } from ...`: tsx/esbuild removes named imports whose bindings aren't used, so the logger would never start and no `API.log` or `[api-log]` lines would appear.
