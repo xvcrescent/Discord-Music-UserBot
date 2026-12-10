@@ -132,3 +132,13 @@ Saved playback (`data\resume.json`) records which Discord account saved it. If t
 ## Running on Linux (box supervisor)
 
 `scripts/run.sh` is the supervisor used on the Linux box. It reads `data/.discord-token`, logs to `bot.log`, and restarts the bot with backoff. The capture helper is Windows-only, so Spotify audio playback is only supported on Windows.
+
+## Now-playing DMs
+
+When a new song starts on the Spotify device, including songs you pick in the Spotify app, the bot sends `Now playing Artist — Title.` in a DM, the same wording the YouTube version on `main` used. It is plain text, with no link, preview, or embed.
+
+- **Who gets it:** the allowed user who last requested or controlled playback, by DM or voice-channel side chat. Before anyone has sent a command, it goes to `FOLLOW_USER_ID`.
+- **Once per song:** songs are matched by their Spotify URI. Pause/resume, seeking, repeated state events, and Soloist reconnects don't send it again.
+- **Startup:** the first playback state after the bot starts is only announced if that song is playing and the bot is in voice.
+- **Not in voice:** nothing is sent while the bot isn't in a voice channel or Discord isn't connected. If the bot joins within a minute (auto-join), the held message is sent then.
+- **No double posts:** if a DM or side-chat command already replied with the song ("Playing Artist — Song in …", "Skipped. Next up: Artist — Song."), no extra now-playing message is sent. `previous` replies "Went back.", which doesn't name the song, so it is followed by "Now playing …".

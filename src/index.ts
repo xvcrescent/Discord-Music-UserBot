@@ -19,6 +19,7 @@ import { handleDm } from "./handleDm.js";
 import { parseDmCommand } from "./decision/commands.js";
 import { isUserAllowed } from "./decision/allowlist.js";
 import { SpotifyPlayer } from "./playback/spotifyPlayer.js";
+import { NowPlayingAnnouncer, type NowPlayingRecipient } from "./playback/nowPlayingAnnounce.js";
 import {
   OTHER_ACCOUNT_RESUME_LOG,
   clearResumeState,
@@ -346,6 +347,7 @@ const player = new SpotifyPlayer({
     return { cancel: () => clearTimeout(timer) };
   },
   autoJoinTarget: () => autoJoinTarget(),
+  onJoined: () => nowPlayingAnnouncer.onVoiceJoined(),
   onLeave: (presence, reason) => {
     console.log(`[voice] left ${placeLabel(presence)} (${reason})`);
   },
@@ -370,11 +372,83 @@ function autoJoinTarget(): VoicePresence | null {
   return null;
 }
 
+/**
+ * "Now playing Artist — Song." goes to the DM of whoever last requested or controlled
+ * playback (DM or voice side chat, allowed users only), else FOLLOW_USER_ID.
+ */
+let lastController: NowPlayingRecipient | null = null;
+
+function nowPlayingRecipient(): NowPlayingRecipient | null {
+  if (lastController) return lastController;
+  if (config.followUserId) return { userId: config.followUserId, dmChannelId: null };
+  return null;
+}
+
+async function sendChannelMessage(channelId: string, text: string): Promise<boolean> {
+  try {
+    const channel = asSendable(resolveChannel(channelId)) ?? asSendable(await fetchChannel(channelId));
+    if (channel?.send) {
+      await channel.send(text);
+      return true;
+    }
+  } catch (error) {
+    console.error("[now-playing] library send failed, trying REST", publicError(error, secrets));
+  }
+  const response = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+    method: "POST",
+    headers: {
+      Authorization: config.discordToken,
+      "User-Agent": "Mozilla/5.0",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ content: text }),
+  });
+  if (!response.ok) console.error(`[now-playing] REST send to ${channelId} failed: ${response.status}`);
+  return response.ok;
+}
+
+/** Opens (or reuses) the DM with a user and posts the text there. One message, no embed. */
+async function sendNowPlayingDm(recipient: NowPlayingRecipient, text: string): Promise<boolean> {
+  if (recipient.dmChannelId && (await sendChannelMessage(recipient.dmChannelId, text))) return true;
+  const response = await fetch("https://discord.com/api/v10/users/@me/channels", {
+    method: "POST",
+    headers: {
+      Authorization: config.discordToken,
+      "User-Agent": "Mozilla/5.0",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ recipient_id: recipient.userId }),
+  });
+  if (!response.ok) {
+    console.error(`[now-playing] could not open a DM with ${recipient.userId}: ${response.status}`);
+    return false;
+  }
+  const channel = (await response.json()) as { id?: string };
+  if (!channel.id) return false;
+  if (lastController?.userId === recipient.userId) lastController = { userId: recipient.userId, dmChannelId: channel.id };
+  return sendChannelMessage(channel.id, text);
+}
+
+const nowPlayingAnnouncer = new NowPlayingAnnouncer({
+  inVoice: () => player.currentPresence() !== null,
+  discordReady: () => gatewayReadyOnce,
+  recipient: nowPlayingRecipient,
+  send: sendNowPlayingDm,
+  log: (line) => console.log(`[now-playing] ${line}`),
+});
+
 let lastAnnouncedUri = "";
 soloist.on("state", () => {
   player.onSoloistState();
+  nowPlayingAnnouncer.onState(soloist.state);
+  // The player records the channel after its join resolves, so check again on every update.
+  nowPlayingAnnouncer.onVoiceJoined();
+});
+soloist.on("disconnected", () => {
+  nowPlayingAnnouncer.onSoloistDisconnected();
 });
 soloist.on("event", (event: { type: string; item?: { uri?: string; name?: string } | null }) => {
+  if (event.type === "playback_state") nowPlayingAnnouncer.notePlaybackSnapshot();
   if (event.type === "auth_state") {
     const state = soloist.state;
     console.log(
@@ -402,6 +476,7 @@ soloistDaemon.on("exited", () => {
 
 client.on("clientReady", () => {
   gatewayReadyOnce = true;
+  nowPlayingAnnouncer.onVoiceJoined();
   lastGatewayAliveAt = Date.now();
   shardNotReadySince = null;
   const user = client.user;
@@ -798,6 +873,8 @@ async function onMessage(message: IncomingMessage): Promise<void> {
     }
   }
 
+  // A song this command starts may be reported by Soloist before the reply goes out.
+  const finishNowPlayingCommand = nowPlayingAnnouncer.beginCommand();
   const result = await handleDm({
     authorId: author.id,
     channelId: message.channel.id,
@@ -818,8 +895,12 @@ async function onMessage(message: IncomingMessage): Promise<void> {
   });
 
   // Remember who to follow when Spotify playback starts from the app (allowed users only).
-  if (!sideChat && isUserAllowed(author.id, ownerId, config.allowedUserIds, false)) {
+  const allowedAuthor = isUserAllowed(author.id, ownerId, config.allowedUserIds, false);
+  if (!sideChat && allowedAuthor) {
     lastCommandUserId = author.id;
+  }
+  if (allowedAuthor) {
+    lastController = { userId: author.id, dmChannelId: dm ? message.channel.id : null };
   }
 
   if (sideChat) {
@@ -830,7 +911,9 @@ async function onMessage(message: IncomingMessage): Promise<void> {
   for (const reply of result.replies) {
     await notify(message.channel.id, reply);
   }
+  finishNowPlayingCommand(result.replies);
 }
+
 
 async function notify(channelId: string, text: string): Promise<void> {
   for (const part of chunkMessage(text)) {

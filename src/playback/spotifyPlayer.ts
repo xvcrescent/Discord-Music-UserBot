@@ -29,6 +29,8 @@ export interface SpotifyPlayerDeps {
   schedule(ms: number, fn: () => void): { cancel(): void };
   /** Where to go when Spotify starts playing on the bot while it is not in voice. */
   autoJoinTarget?(): VoicePresence | null;
+  /** Called after the bot joined or rejoined a voice channel. */
+  onJoined?(): void;
   onLeave?(presence: VoicePresence, reason: "idle" | "command"): void;
   log?(line: string): void;
 }
@@ -142,6 +144,7 @@ export class SpotifyPlayer {
       this.deps.setAudio(false);
       await this.deps.join(presence, { fresh });
       this.presence = presence;
+      this.deps.onJoined?.();
       this.deps.restartAudio();
       this.deps.setAudio(this.playing());
       this.updateIdle(this.playing());
