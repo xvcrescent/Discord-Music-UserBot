@@ -1,4 +1,6 @@
-# Discord Music UserBot — Spotify branch
+# Discord Music UserBot — Spotify branch (Linux / headless VPS)
+
+> **This is the `spotify-linux` branch.** It runs on a headless Linux VPS (Ubuntu/Debian, x86_64 or ARM64) with no sound card and no desktop. Follow **[SETUP-LINUX.md](SETUP-LINUX.md)**. The Windows instructions below still describe how the Spotify version works, and the Windows scripts are still in the repo, but **the `Spotify` branch is the one to use on Windows**.
 
 A private music player for a Discord **user account** that works like Spoticord. The bot shows up as a **Spotify Connect device** in your Spotify app. Pick it, choose music in Spotify, and it plays in your Discord voice channel. You can also control it by DM, just like the `main` branch.
 
@@ -105,7 +107,7 @@ The tests don't connect to Discord or Spotify. They cover the Soloist protocol a
 
 ## Updates
 
-`update.json` points at `xvcrescent/Discord-Music-UserBot`, branch **`Spotify`**. Each launch, `start-bot.ps1` checks that branch's latest commit. If it is new, the script asks `An update is available. Install it now? (Y/N)`. An update replaces the code only. It never touches `.env`, `data\`, `tools\`, or `node_modules\`, and it reinstalls packages first when they changed. `start-bot.bat -NoUpdateCheck` skips one check, and `UPDATE_CHECK=off` turns checks off.
+On this branch `update.json` points at branch **`spotify-linux`**; `start-bot.sh` and `scripts/update.sh` do the same job as the Windows script (see SETUP-LINUX.md). On Windows: `update.json` points at `xvcrescent/Discord-Music-UserBot`, branch **`Spotify`**. Each launch, `start-bot.ps1` checks that branch's latest commit. If it is new, the script asks `An update is available. Install it now? (Y/N)`. An update replaces the code only. It never touches `.env`, `data\`, `tools\`, or `node_modules\`, and it reinstalls packages first when they changed. `start-bot.bat -NoUpdateCheck` skips one check, and `UPDATE_CHECK=off` turns checks off.
 
 ## Fresh start on a new account (MB-7)
 
@@ -129,9 +131,15 @@ Saved playback (`data\resume.json`) records which Discord account saved it. If t
 - Spotify Web API (optional) for search and lists
 - vitest
 
-## Running on Linux (box supervisor)
+## Running on Linux (this branch)
 
-`scripts/run.sh` is the supervisor used on the Linux box. It reads `data/.discord-token`, logs to `bot.log`, and restarts the bot with backoff. The capture helper is Windows-only, so Spotify audio playback is only supported on Windows.
+Soloist ships official Linux builds, so Spotify playback runs natively. The part that was Windows-only was the audio capture. On Linux the bot starts its own private PulseAudio server with one virtual output (`dmbot`), Soloist plays into it, and the bot records the output's monitor with `parec` as raw 48 kHz stereo PCM:
+
+```
+Soloist --> [dmbot virtual output] --monitor--> parec --> equalizer --> Discord voice
+```
+
+No real audio hardware is touched. `start-bot.sh` is the supervisor (the Linux twin of `start-bot.ps1`), `scripts/update.sh` is the updater, `scripts/install-soloist.sh` keeps Soloist's 90-day build fresh, and `deploy/discord-music-bot.service` runs it 24/7 under systemd. The full guide is [SETUP-LINUX.md](SETUP-LINUX.md). `scripts/run.sh` is an older supervisor for the author's cloud box and is not used on a VPS.
 
 ## Now-playing DMs
 

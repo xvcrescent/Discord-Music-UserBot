@@ -42,7 +42,8 @@ import { SpotifyUserLibrary } from "./spotify/userLibrary.js";
 import { SoloistDaemon } from "./soloist/daemon.js";
 import { SoloistClient } from "./soloist/client.js";
 import { ProcessAudioCapture } from "./soloist/capture.js";
-import { resolveToolPath } from "./soloist/paths.js";
+import { resolveToolPath, soloistLocalParts } from "./soloist/paths.js";
+import { ensureLinuxAudio, linuxAudioEnv, parecArgs, pulseRuntimeDir } from "./audio/linuxAudio.js";
 import { channelKey, placeLabel, type PendingChoice, type VoicePresence } from "./types.js";
 
 loadDotenv();
@@ -128,8 +129,16 @@ const spotifyUser = spotifyConfigured(config)
   : null;
 
 // --- Spotify Soloist: the Spotify Connect device, its control socket, and its audio ---
-const soloistBinary = resolveToolPath(config.soloistPath, rootDir, ["tools", "soloist", "soloist.exe"], "soloist");
-const captureBinary = resolveToolPath(config.capturePath, rootDir, ["tools", "soloist-capture.exe"], "soloist-capture");
+const isLinux = process.platform === "linux";
+const soloistBinary = resolveToolPath(config.soloistPath, rootDir, soloistLocalParts(), "soloist");
+// Windows records Soloist's process with a helper; Linux records the bot's virtual output with parec.
+const captureBinary = isLinux
+  ? config.capturePath || "parec"
+  : resolveToolPath(config.capturePath, rootDir, ["tools", "soloist-capture.exe"], "soloist-capture");
+const linuxAudioDir = pulseRuntimeDir(rootDir);
+const linuxEnv = isLinux
+  ? linuxAudioEnv({ mode: config.linuxAudioMode, runtimeDir: linuxAudioDir, sink: config.linuxAudioSink })
+  : undefined;
 if (!config.soloistApiKey) {
   console.warn(
     "[soloist] SPOTIFY_SOLOIST_API_KEY is not set in .env. Soloist will use a key saved earlier with setup, if there is one.",
@@ -144,6 +153,10 @@ const soloistDaemon = new SoloistDaemon({
   apiKey: config.soloistApiKey,
   initialVolume: config.soloistInitialVolume,
   audioDevice: config.soloistAudioDevice,
+  env: linuxEnv,
+  expiredHint: isLinux
+    ? "Run scripts/install-soloist.sh to download the newest build; start-bot.sh also does this on every start."
+    : undefined,
   log: soloistLog,
 });
 const soloist = new SoloistClient({
@@ -152,10 +165,14 @@ const soloist = new SoloistClient({
 });
 const capture = new ProcessAudioCapture({
   binary: captureBinary,
+  ...(isLinux ? { args: () => parecArgs(config.linuxAudioSink), env: linuxEnv } : {}),
   log: (line) => console.log(`[capture] ${line}`),
 });
-if (process.platform !== "win32") {
-  console.warn("[capture] Audio capture needs Windows (process loopback). Commands work, but no audio will reach Discord on this OS.");
+if (isLinux) {
+  const audio = ensureLinuxAudio({ mode: config.linuxAudioMode, runtimeDir: linuxAudioDir, sink: config.linuxAudioSink });
+  console.log(`[linux-audio] ${audio.ok ? "ok" : "PROBLEM"}: ${audio.message}`);
+} else if (process.platform !== "win32") {
+  console.warn("[capture] Audio capture needs Windows (process loopback) or Linux (PulseAudio). Commands work, but no audio will reach Discord on this OS.");
 }
 
 const client = new Client({ partials: [Partials.Channel] });
@@ -469,10 +486,12 @@ soloist.on("connected", () => {
 });
 soloistDaemon.on("started", (pid: number | undefined) => {
   soloist.reconnectNow();
-  if (pid && process.platform === "win32") capture.follow(pid);
+  if (pid && (process.platform === "win32" || isLinux)) capture.follow(pid);
 });
-soloistDaemon.on("exited", () => {
+soloistDaemon.on("exited", (code: number | null) => {
   capture.follow(null);
+  // An expired Soloist build (exit 10) is replaced by start-bot.sh on the next start, so restart.
+  if (isLinux && code === 10) scheduleSelfRestart("the Spotify Soloist build expired; start-bot.sh will download a new one");
 });
 
 client.on("clientReady", () => {

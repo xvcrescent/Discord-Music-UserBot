@@ -1,0 +1,32 @@
+# Installed by:  sudo ./setup-linux.sh --install-service
+# __USER__ and __DIR__ are filled in from the bot folder's owner and location.
+[Unit]
+Description=Discord music userbot (Spotify Soloist to Discord voice)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+# start-bot.sh is the supervisor: it restarts the bot after crashes and checks for updates
+# at launch (set UPDATE_CHECK=auto in .env to install them without a prompt).
+ExecStart=/bin/bash __DIR__/start-bot.sh
+# SIGTERM lets the bot save its playback state before it stops.
+KillSignal=SIGTERM
+TimeoutStopSec=20
+KillMode=control-group
+Restart=always
+RestartSec=10
+# Exit 78 means the Discord token was rejected three times. Do not keep retrying.
+RestartPreventExitStatus=78
+# Restart now and then so start-bot.sh can refresh Spotify Soloist (its builds expire after 90 days).
+RuntimeMaxSec=30d
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

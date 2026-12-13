@@ -29,6 +29,7 @@ bot.log*
 *.bak-*
 *.bak
 .version-installed
+.installed-files
 
 # OS junk
 .DS_Store

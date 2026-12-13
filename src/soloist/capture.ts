@@ -2,8 +2,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 
 export interface CaptureOptions {
-  /** Path to soloist-capture.exe (built by setup.ps1 from native/SoloistCapture.cs). */
+  /** Windows: soloist-capture.exe (built by setup.ps1 from native/SoloistCapture.cs). Linux: parec. */
   binary: string;
+  /** Builds the helper's arguments. Defaults to the Windows helper's `--pid` form. */
+  args?: (pid: number) => string[];
+  /** Environment for the helper (Linux: points parec at the bot's private PulseAudio server). */
+  env?: NodeJS.ProcessEnv;
   log?: (line: string) => void;
   spawnImpl?: typeof spawn;
   restartMs?: number;
@@ -14,8 +18,8 @@ export function captureArgs(pid: number): string[] {
 }
 
 /**
- * Captures the audio one process plays (Windows process loopback) as
- * 16-bit, 48 kHz, stereo PCM. Emits "data" (Buffer) and survives helper restarts,
+ * Captures audio as 16-bit, 48 kHz, stereo PCM: one process's output (Windows process
+ * loopback) or a virtual sink's monitor (Linux, via parec). Emits "data" (Buffer) and survives helper restarts,
  * so listeners never have to resubscribe.
  */
 export class ProcessAudioCapture extends EventEmitter {
@@ -61,7 +65,11 @@ export class ProcessAudioCapture extends EventEmitter {
     const run = this.options.spawnImpl ?? spawn;
     let child: ChildProcess;
     try {
-      child = run(this.options.binary, captureArgs(pid), { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      child = run(this.options.binary, (this.options.args ?? captureArgs)(pid), {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        ...(this.options.env ? { env: this.options.env } : {}),
+      });
     } catch (error) {
       this.options.log?.(`could not start ${this.options.binary}: ${error instanceof Error ? error.message : String(error)}`);
       this.scheduleRestart();

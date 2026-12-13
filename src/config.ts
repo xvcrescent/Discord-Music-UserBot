@@ -1,3 +1,5 @@
+import { normalizeAudioMode, normalizeSinkName, type LinuxAudioMode } from "./audio/linuxAudio.js";
+
 export type UnauthorizedBehavior = "ignore" | "reply";
 
 export interface AppConfig {
@@ -12,9 +14,9 @@ export interface AppConfig {
   spotifyMarket: string;
   /** Spotify Soloist API key (spak_…). Secret: never logged. */
   soloistApiKey: string;
-  /** soloist.exe path. Empty means tools\\soloist\\soloist.exe, then PATH. */
+  /** soloist path (soloist.exe on Windows). Empty means tools/soloist/soloist, then PATH. */
   soloistPath: string;
-  /** soloist-capture.exe path. Empty means tools\\soloist-capture.exe. */
+  /** Windows: soloist-capture.exe path (empty means tools\\soloist-capture.exe). Linux: parec path (empty means parec from PATH). */
   capturePath: string;
   /** Name the bot shows in the Spotify app's device list. */
   soloistDeviceName: string;
@@ -22,6 +24,10 @@ export interface AppConfig {
   soloistInitialVolume: number;
   /** Optional WASAPI endpoint ID so Soloist plays to a specific output instead of the default one. */
   soloistAudioDevice: string;
+  /** Linux only. "managed" runs the bot's own PulseAudio server; "system" uses one you already run. */
+  linuxAudioMode: LinuxAudioMode;
+  /** Linux only. Name of the virtual output Soloist plays into and the bot records. */
+  linuxAudioSink: string;
   /** Discord user whose voice channel the bot joins when Spotify starts on it. Empty: first ALLOWED_USER_IDS entry. */
   followUserId: string;
   selfDeaf: boolean;
@@ -77,6 +83,8 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     soloistDeviceName: env.SOLOIST_DEVICE_NAME?.trim() || "Discord Music Bot",
     soloistInitialVolume: Math.min(100, integerSetting(env.SOLOIST_INITIAL_VOLUME, 100, 0)),
     soloistAudioDevice: env.SOLOIST_AUDIO_DEVICE?.trim() ?? "",
+    linuxAudioMode: normalizeAudioMode(env.LINUX_AUDIO),
+    linuxAudioSink: normalizeSinkName(env.LINUX_AUDIO_SINK),
     followUserId: env.FOLLOW_USER_ID?.trim() || parseIdList(env.ALLOWED_USER_IDS)[0] || "",
     selfDeaf: env.SELF_DEAF?.trim().toLowerCase() === "true",
     audioWatchdog: flag(env.AUDIO_WATCHDOG),

@@ -12,8 +12,12 @@ export interface SoloistDaemonOptions {
   /** Spotify Soloist API key (spak_…). Saved into the data dir with `setup-api-key`, never put on a command line. */
   apiKey: string;
   initialVolume: number;
-  /** Optional WASAPI endpoint ID (Windows) for `--audio-device`. */
+  /** Optional output for `--audio-device`: a WASAPI endpoint ID (Windows) or a PipeWire node name (Linux). */
   audioDevice: string;
+  /** Environment for Soloist (Linux: selects the bot's virtual output). Defaults to the bot's own. */
+  env?: NodeJS.ProcessEnv;
+  /** Replaces the closing advice in the log line written when this Soloist build has expired. */
+  expiredHint?: string;
   log?: (line: string) => void;
   spawnImpl?: typeof spawn;
   spawnSyncImpl?: typeof spawnSync;
@@ -174,6 +178,7 @@ export class SoloistDaemon extends EventEmitter {
       child = run(this.options.binary, soloistArgs(this.options), {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        ...(this.options.env ? { env: this.options.env } : {}),
       });
     } catch (error) {
       this.log(`could not start ${this.options.binary}: ${error instanceof Error ? error.message : String(error)}`);
@@ -203,7 +208,9 @@ export class SoloistDaemon extends EventEmitter {
       if (this.stopping) return;
       if (code === SOLOIST_EXPIRED_EXIT) {
         this.expired = true;
-        this.log("this Spotify Soloist build has expired. Run setup.bat to download the newest build, then start the bot again.");
+        this.log(
+          `this Spotify Soloist build has expired. ${this.options.expiredHint ?? "Run setup.bat to download the newest build, then start the bot again."}`,
+        );
         return;
       }
       if (Date.now() - this.startedAt > 120_000) this.failures = 0;
