@@ -33,6 +33,7 @@ import { needsLiveVoiceLookup, requesterInBotChannel } from "./decision/lookupPl
 import { isSideChatCommand, isVoiceChatChannelType, sideChatPresence } from "./decision/sideChat.js";
 import {
   installOutboundAudioMonitor,
+  installVoiceSpeakingGuard,
   lastOutboundAudioPacketAt,
   outputIsSilent,
 } from "./discord/outboundAudio.js";
@@ -1098,6 +1099,7 @@ setInterval(() => {
 // Off by default; `join` is the manual reconnect.
 if (config.audioWatchdog) {
   installOutboundAudioMonitor();
+  installVoiceSpeakingGuard();
   setInterval(() => {
     void recoverVoicePlayback();
   }, 5000).unref?.();

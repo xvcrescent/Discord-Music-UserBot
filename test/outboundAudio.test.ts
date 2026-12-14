@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isRtpAudioPacket, outputIsSilent } from "../src/discord/outboundAudio.js";
+import { installVoiceSpeakingGuard, isRtpAudioPacket, normalizeSpeakingValue, outputIsSilent } from "../src/discord/outboundAudio.js";
 
 describe("outbound audio packets", () => {
   it("counts RTP packets and ignores IP discovery", () => {
@@ -31,5 +31,25 @@ describe("outbound audio packets", () => {
     expect(
       outputIsSilent({ now: started + 8_000, playbackStartedAt: started, lastAudioPacketAt: previousTrack }),
     ).toBe(true);
+  });
+
+  it("turns a missing speaking value into 0 instead of crashing the bot", () => {
+    expect(normalizeSpeakingValue(undefined)).toBe(0);
+    expect(normalizeSpeakingValue(null)).toBe(0);
+    expect(normalizeSpeakingValue(1)).toBe(1);
+  });
+
+  it("no longer throws when a failed UDP send passes undefined to setSpeaking", async () => {
+    const { createRequire } = await import("node:module");
+    const req = createRequire(import.meta.url);
+    const VoiceConnection = req(
+      "@trickstarcandina/discordjs-selfbot/src/client/voice/VoiceConnection.js",
+    ) as { prototype: { setSpeaking(v: unknown): void } };
+    const fake = {
+      speaking: { equals: (v: unknown) => { if (v === undefined) throw new RangeError("bad"); return true; } },
+    };
+    expect(() => VoiceConnection.prototype.setSpeaking.call(fake, undefined)).toThrow();
+    installVoiceSpeakingGuard();
+    expect(() => VoiceConnection.prototype.setSpeaking.call(fake, undefined)).not.toThrow();
   });
 });
