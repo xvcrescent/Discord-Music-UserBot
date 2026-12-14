@@ -38,6 +38,7 @@ import {
   outputIsSilent,
 } from "./discord/outboundAudio.js";
 import { chunkMessage, publicError, redactSecrets } from "./redact.js";
+import { JoinSpam } from "./playback/joinSpam.js";
 import { SpotifyMetadata } from "./spotify/client.js";
 import { SpotifyUserLibrary } from "./spotify/userLibrary.js";
 import { SoloistDaemon } from "./soloist/daemon.js";
@@ -376,6 +377,37 @@ const player = new SpotifyPlayer({
 });
 
 /**
+ * "join spam": rejoin the requester every time this account is moved or disconnected out of
+ * their voice channel, until it has stayed 5 seconds. Voice state comes from the gateway cache.
+ */
+const joinSpam = new JoinSpam({
+  now: () => Date.now(),
+  schedule: (ms, fn) => {
+    const timer = setTimeout(fn, ms);
+    return { cancel: () => clearTimeout(timer) };
+  },
+  userPresence: (userId, guildId) => {
+    const presences = currentPresences(userId);
+    return presences.find((presence) => presence.guildId === guildId) ?? (presences.length === 1 ? presences[0]! : null);
+  },
+  botChannelId: (guildId) => {
+    const selfId = client.user?.id;
+    if (!selfId) return null;
+    return gatewayVoice.presencesForUser(selfId).find((presence) => presence.guildId === guildId)?.channelId ?? null;
+  },
+  join: async (presence, fresh) => {
+    try {
+      if (fresh) await player.rejoin(presence);
+      else await player.reconnect(presence);
+    } catch (error) {
+      // Errors can carry request details; only the redacted text leaves this function.
+      throw new Error(publicError(error, secrets));
+    }
+  },
+  log: (line) => console.log(`[join-spam] ${line}`),
+});
+
+/**
  * Spotify started playing on the bot (someone picked it in the Spotify app) while the bot
  * is not in voice. Follow the person who last sent a command, else FOLLOW_USER_ID, but only
  * when the gateway cache shows them in exactly one voice channel. No REST lookups.
@@ -619,6 +651,14 @@ const gatewayVoice = new GatewayVoiceCache();
 client.on("raw", (packet: { t?: string | null; d?: Record<string, unknown> | null }) => {
   lastGatewayAliveAt = Date.now();
   gatewayVoice.apply(packet);
+  if (
+    packet?.t === "VOICE_STATE_UPDATE" ||
+    packet?.t === "VOICE_STATE_UPDATE_BATCH" ||
+    packet?.t === "PASSIVE_UPDATE_V1" ||
+    packet?.t === "PASSIVE_UPDATE_V2"
+  ) {
+    joinSpam.notify();
+  }
   if (packet?.t === "READY") console.log("[gateway] READY");
   if (packet?.t === "VOICE_STATE_UPDATE" || packet?.t === "VOICE_SERVER_UPDATE") {
     const data = packet.d ?? {};
@@ -883,7 +923,7 @@ async function onMessage(message: IncomingMessage): Promise<void> {
       player.sessions().map((presence) => presence.channelId),
       presences,
     );
-    const kind = parsed.kind === "join" ? "join" : parsed.kind === "request" ? "request" : "other";
+    const kind = parsed.kind === "join" || (parsed.kind === "join-spam" && parsed.action === "start") ? "join" : parsed.kind === "request" ? "request" : "other";
     if (needsLiveVoiceLookup({ kind, inBotChannel, cachedPresenceCount: presences.length })) {
       await refreshVoiceStates(author.id, kind === "join" ? 1000 : 0);
       presences = currentPresences(author.id);
@@ -914,6 +954,13 @@ async function onMessage(message: IncomingMessage): Promise<void> {
     equalizer,
     allowAnyone: existsSync(fileURLToPath(new URL("../data/allow-anyone", import.meta.url))),
     forcedPresence: sideChat ?? undefined,
+    joinSpam: {
+      start: (userId, presence) =>
+        joinSpam.begin(userId, presence, (text) => {
+          void notify(message.channel.id, text);
+        }),
+      stop: () => joinSpam.stop(),
+    },
     clearSavedPlayback: () => clearResumeState(resumePath),
   });
 

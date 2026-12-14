@@ -25,6 +25,7 @@ export type ParsedCommand =
   | { kind: "help" }
   | { kind: "bare-play" }
   | { kind: "join" }
+  | { kind: "join-spam"; action: "start" | "stop" }
   | { kind: "status" }
   | { kind: "control"; name: ControlName; positions?: number[]; argument?: string }
   | { kind: "audio"; band: AudioBand; adjustment: AudioAdjustment }
@@ -49,6 +50,8 @@ export function parseDmCommand(raw: string): ParsedCommand {
   const normalized = stripped.toLowerCase();
   if (normalized === "help" || normalized === "commands") return { kind: "help" };
   if (normalized === "join" || normalized === "rejoin") return { kind: "join" };
+  const joinSpam = parseJoinSpam(normalized);
+  if (joinSpam) return joinSpam;
   if (normalized === "status" || normalized === "spotify" || normalized === "device") return { kind: "status" };
   const control = CONTROLS[normalized];
   if (control) return { kind: "control", name: control };
@@ -79,6 +82,17 @@ export function parseDmCommand(raw: string): ParsedCommand {
     return { kind: "request", query, explicitPlay: true };
   }
   return { kind: "request", query: stripped, explicitPlay: false };
+}
+
+/** "join spam", "spam join", "joinspam" start it; adding stop/off/cancel, or "stop join spam", ends it. */
+function parseJoinSpam(normalized: string): ParsedCommand | null {
+  const text = normalized.replace(/\s+/g, " ");
+  if (/^(?:stop|off|cancel|end) (?:join ?spam|spam ?join|spam)$/.test(text)) {
+    return { kind: "join-spam", action: "stop" };
+  }
+  const match = text.match(/^(?:(?:re)?join ?spam|spam ?(?:re)?join)(?: (stop|off|cancel|end))?$/);
+  if (!match) return null;
+  return { kind: "join-spam", action: match[1] ? "stop" : "start" };
 }
 
 function parseAudioCommand(stripped: string): ParsedCommand | null {

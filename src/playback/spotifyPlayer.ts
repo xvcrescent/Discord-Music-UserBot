@@ -106,6 +106,14 @@ export class SpotifyPlayer {
     return wasPlaying ? "resumed" : "joined";
   }
 
+  /**
+   * Move or reconnect to `presence` without the full leave-and-wait of rejoin(). Used by join
+   * spam after another bot moves us. Playback keeps going: the audio restarts on the new link.
+   */
+  async reconnect(presence: VoicePresence): Promise<void> {
+    await this.joinAt(presence, false);
+  }
+
   /** Leave voice but keep Spotify as it is. */
   async leaveVoice(reason: "idle" | "command" = "command"): Promise<boolean> {
     const presence = this.presence;

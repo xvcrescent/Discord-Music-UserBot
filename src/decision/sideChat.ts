@@ -24,6 +24,7 @@ export function isSideChatCommand(raw: string): boolean {
     case "control":
     case "audio":
     case "join":
+    case "join-spam":
     case "status":
       return true;
     case "empty":

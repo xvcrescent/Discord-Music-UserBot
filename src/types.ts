@@ -37,6 +37,8 @@ export interface PendingChoice {
   positions?: number[];
   argument?: string;
   presences: VoicePresence[];
+  /** A pending server choice for "join spam" rather than a plain join. */
+  spam?: boolean;
   createdAt: number;
 }
 

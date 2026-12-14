@@ -42,6 +42,8 @@ export const COMMAND_CATEGORIES: CommandCategory[] = [
     name: "Voice",
     commands: [
       { usage: "join", aliases: ["rejoin"], description: "Leave and join your voice channel, keeping the current song and queue." },
+      { usage: "join spam", aliases: ["spam join"], description: "Rejoin you right away every time I'm moved or disconnected, until I stay 5 seconds. Gives up after 2 minutes or 60 tries." },
+      { usage: "join spam stop", aliases: ["stop join spam"], description: "Cancel join spam. leave and stop also cancel it." },
       { usage: "leave", aliases: ["disconnect", "dc"], description: "Leave the voice channel and pause Spotify." },
     ],
   },

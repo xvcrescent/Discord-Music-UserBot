@@ -1,7 +1,9 @@
 import { spotifyConfigured, type AppConfig } from "./config.js";
 import { decideIncoming, type Decision } from "./decision/incoming.js";
 import { isOtherLink } from "./decision/spotifyUrl.js";
-import { formatJoinReply, JOIN_NOT_IN_VOICE, NOT_IN_VOICE, OTHER_LINK } from "./decision/replies.js";
+import { DENY_TEXT, formatJoinReply, JOIN_NOT_IN_VOICE, NOT_IN_VOICE, OTHER_LINK } from "./decision/replies.js";
+import { joinSpamStartText, type JoinSpamControl } from "./playback/joinSpam.js";
+import { parseDmCommand } from "./decision/commands.js";
 import type { SpotifyPlayer, SpotifyRequest } from "./playback/spotifyPlayer.js";
 import { REMOVE_UNSUPPORTED } from "./playback/spotifyPlayer.js";
 import { formatEqualizer, type Equalizer } from "./audio/equalizer.js";
@@ -27,6 +29,8 @@ export interface HandleDmInput {
   equalizer: Equalizer;
   allowAnyone?: boolean;
   forcedPresence?: VoicePresence;
+  /** "join spam": rejoin the requester until the bot stays 5 seconds. Replies go to this chat. */
+  joinSpam?: JoinSpamControl;
   /** Forget the saved voice channel so a restart does not rejoin it. */
   clearSavedPlayback?: () => void;
 }
@@ -54,6 +58,31 @@ export async function handleDm(input: HandleDmInput): Promise<HandleDmResult> {
   });
 
   if (decision.type === "ignore") return { replies: [], nextPending: decision.nextPending };
+  // leave and stop also cancel join spam, even when the bot was moved out and has nothing to leave.
+  let cancelledSpam = false;
+  if (input.joinSpam) {
+    const parsed = parseDmCommand(input.text);
+    const isStopCommand = parsed.kind === "control" && (parsed.name === "leave" || parsed.name === "stop");
+    const denied = decision.type === "reply" && decision.text === DENY_TEXT;
+    if (isStopCommand && !denied) cancelledSpam = input.joinSpam.stop();
+  }
+  if (decision.type === "join-spam-stop") {
+    const wasRunning = input.joinSpam?.stop() ?? false;
+    return {
+      replies: [wasRunning ? "Join spam stopped." : "Join spam isn't running."],
+      nextPending: null,
+    };
+  }
+  if (cancelledSpam) {
+    const result = await handleDecision(input, decision);
+    return { ...result, replies: [...result.replies, "Join spam stopped."] };
+  }
+  return handleDecision(input, decision);
+}
+
+async function handleDecision(input: HandleDmInput, decision: Decision): Promise<HandleDmResult> {
+  if (decision.type === "ignore") return { replies: [], nextPending: decision.nextPending };
+  if (decision.type === "join-spam-stop") return { replies: [], nextPending: null };
   if (decision.type === "reply" || decision.type === "ask") {
     return { replies: [decision.text], nextPending: decision.nextPending };
   }
@@ -79,6 +108,13 @@ async function runJoin(
   input: HandleDmInput,
   decision: Extract<Decision, { type: "join" }>,
 ): Promise<HandleDmResult> {
+  if (decision.spam) {
+    if (!decision.presence) return { replies: [JOIN_NOT_IN_VOICE], nextPending: null };
+    input.joinSpam?.start(input.authorId, decision.presence);
+    return { replies: [joinSpamStartText(decision.presence)], nextPending: null };
+  }
+  // An explicit plain join takes over from join spam.
+  input.joinSpam?.stop();
   if (!decision.presence) {
     await input.player.leaveVoice("command");
     return { replies: [JOIN_NOT_IN_VOICE], nextPending: null };

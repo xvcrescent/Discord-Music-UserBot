@@ -68,8 +68,11 @@ export type Decision =
   | {
       type: "join";
       presence: VoicePresence | null;
+      /** "join spam": keep rejoining until the bot stays 5 seconds. */
+      spam?: boolean;
       nextPending: PendingChoice | null;
-    };
+    }
+  | { type: "join-spam-stop"; nextPending: null };
 
 function freshPending(pending: PendingChoice | null, now: number, ttl: number): PendingChoice | null {
   if (!pending) return null;
@@ -96,7 +99,14 @@ function askForRequest(presences: readonly VoicePresence[], query: string, now: 
   };
 }
 
-function decideJoin(input: DecideInput, pending: PendingChoice | null): Decision {
+function decideJoin(input: DecideInput, pending: PendingChoice | null, spam = false): Decision {
+  const decision = decideJoinPlain(input, pending, spam);
+  if (!spam) return decision;
+  if (decision.type === "join") return { ...decision, spam: true };
+  return decision;
+}
+
+function decideJoinPlain(input: DecideInput, pending: PendingChoice | null, spam: boolean): Decision {
   const same = input.activeChannelKey
     ? input.presences.find((presence) => channelKey(presence) === input.activeChannelKey)
     : undefined;
@@ -107,7 +117,7 @@ function decideJoin(input: DecideInput, pending: PendingChoice | null): Decision
     return {
       type: "ask",
       text: formatJoinAsk(voice.presences),
-      nextPending: { kind: "join", presences: [...voice.presences], createdAt: input.now },
+      nextPending: { kind: "join", presences: [...voice.presences], createdAt: input.now, ...(spam ? { spam: true } : {}) },
     };
   }
   return { type: "join", presence: voice.presence, nextPending: pending?.kind === "request" ? pending : null };
@@ -147,6 +157,11 @@ export function decideIncoming(input: DecideInput): Decision {
     };
   }
   if (parsed.kind === "join") return decideJoin(input, pending);
+  if (parsed.kind === "join-spam") {
+    if (parsed.action === "stop") return { type: "join-spam-stop", nextPending: null };
+    if (forced) return { type: "join", presence: forced, spam: true, nextPending: null };
+    return decideJoin(input, pending, true);
+  }
 
   if (forced) {
     if (parsed.kind === "control") {
@@ -204,7 +219,7 @@ export function decideIncoming(input: DecideInput): Decision {
     }
     if (choice.status === "chosen") {
       if (pending.kind === "join") {
-        return { type: "join", presence: choice.presence, nextPending: null };
+        return { type: "join", presence: choice.presence, nextPending: null, ...(pending.spam ? { spam: true } : {}) };
       }
       if (pending.kind === "control" && pending.control) {
         return {
