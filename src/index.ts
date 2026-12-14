@@ -48,6 +48,8 @@ import { ensureLinuxAudio, linuxAudioEnv, parecArgs, pulseRuntimeDir } from "./a
 import { channelKey, placeLabel, type PendingChoice, type VoicePresence } from "./types.js";
 
 loadDotenv();
+// Always on, not behind AUDIO_WATCHDOG: the library crashes the process when a UDP send fails.
+installVoiceSpeakingGuard();
 
 const require = createRequire(import.meta.url);
 const { Client, Partials } = require("@trickstarcandina/discordjs-selfbot") as {
@@ -1099,7 +1101,6 @@ setInterval(() => {
 // Off by default; `join` is the manual reconnect.
 if (config.audioWatchdog) {
   installOutboundAudioMonitor();
-  installVoiceSpeakingGuard();
   setInterval(() => {
     void recoverVoicePlayback();
   }, 5000).unref?.();
