@@ -17,6 +17,7 @@ import {
 } from "../audio/equalizer.js";
 import { repeatCommands, type RepeatMode, type SoloistCommand, type SoloistState } from "../soloist/protocol.js";
 import type { VoicePresence } from "../types.js";
+import type { SpotifySearchTrack } from "../spotify/client.js";
 
 export const DEFAULT_WEB_API_PORT = 3870;
 export const WEB_API_HOST = "127.0.0.1";
@@ -24,6 +25,19 @@ const MAX_BODY_BYTES = 16 * 1024;
 const QUEUE_LIMIT = 50;
 const SSE_HEARTBEAT_MS = 15_000;
 const SSE_DEBOUNCE_MS = 150;
+const MAX_QUERY_LENGTH = 200;
+const SEARCH_DEFAULT_LIMIT = 10;
+const SEARCH_MAX_LIMIT = 20;
+
+/** spotify:track:<id> or an open.spotify.com/track/<id> link (intl-xx prefix and query ok) -> spotify:track:<id>. */
+export function normalizeTrackUri(raw: string): string | null {
+  const text = raw.trim();
+  const uri = text.match(/^spotify:track:([A-Za-z0-9]{22})$/);
+  if (uri) return "spotify:track:" + uri[1];
+  const link = text.match(/^https?:\/\/(?:open\.)?spotify\.com\/(?:intl-[a-zA-Z-]+\/)?track\/([A-Za-z0-9]{22})(?:[/?#].*)?$/);
+  if (link) return "spotify:track:" + link[1];
+  return null;
+}
 
 export interface WebApiDeps {
   soloist: {
@@ -42,6 +56,8 @@ export interface WebApiDeps {
   /** true when the voice media connection is carrying audio right now. */
   voiceMediaOpen(): boolean;
   artwork: ArtworkLookup;
+  /** Spotify Web API search; null/undefined when the client id/secret are not configured. */
+  search?: { searchTracks(query: string, limit: number): Promise<SpotifySearchTrack[]> } | null;
   startedAtMs: number;
   now?: () => number;
   log?: (line: string) => void;
@@ -270,6 +286,8 @@ export function buildState(deps: WebApiDeps): Record<string, unknown> {
       treble: true,
       queueRead: true,
       queueEdit: false,
+      queueAdd: true,
+      search: Boolean(deps.search),
       artwork: true,
     },
   };
@@ -431,9 +449,11 @@ export function createWebApi(deps: WebApiDeps, token: string): WebApiServer {
   // Soloist only sends the queue when asked (or when it changes), so read it on demand, at most every few seconds.
   let queueFetchedAt = 0;
   let queueFetch: Promise<void> | null = null;
-  const refreshQueue = async () => {
+  const refreshQueue = async (force = false) => {
     if (!deps.soloist.isConnected() || !deps.soloist.state.loggedIn) return;
-    if (now() - queueFetchedAt < 3_000) return;
+    if (!force && now() - queueFetchedAt < 3_000) return;
+    if (force && queueFetch) await queueFetch;
+    if (force && !deps.soloist.isConnected()) return;
     if (!queueFetch) {
       queueFetchedAt = now();
       queueFetch = deps.soloist
@@ -476,6 +496,76 @@ export function createWebApi(deps: WebApiDeps, token: string): WebApiServer {
     if ((path === "/api/state" || path === "/api/now-playing") && method === "GET") {
       return send(res, 200, buildState(deps));
     }
+    if (path === "/api/search") {
+      if (method !== "GET") {
+        res.setHeader("Allow", "GET");
+        throw httpError(405, "method_not_allowed", method + " is not allowed here.");
+      }
+      const query = (url.searchParams.get("q") ?? "").trim();
+      if (!query) throw httpError(400, "missing_query", "Send a non-empty q parameter.");
+      if (query.length > MAX_QUERY_LENGTH) {
+        throw httpError(400, "query_too_long", "q must be at most " + MAX_QUERY_LENGTH + " characters.");
+      }
+      let limit = SEARCH_DEFAULT_LIMIT;
+      const rawLimit = url.searchParams.get("limit");
+      if (rawLimit !== null && rawLimit.trim() !== "") {
+        if (!/^\d+$/.test(rawLimit.trim())) throw httpError(400, "invalid_limit", "limit must be a whole number.");
+        limit = Math.min(SEARCH_MAX_LIMIT, Math.max(1, Number(rawLimit.trim())));
+      }
+      if (!deps.search) {
+        throw httpError(503, "search_not_configured", "Spotify search is not configured on the bot (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET).");
+      }
+      let tracks: SpotifySearchTrack[];
+      try {
+        tracks = await deps.search.searchTracks(query, limit);
+      } catch (error) {
+        const status = (error as { status?: number }).status ?? 0;
+        const text = error instanceof Error ? error.message : String(error);
+        if (status === 429 || /\b429\b|rate.?limit/i.test(text)) {
+          throw httpError(429, "rate_limited", "Spotify is rate limiting searches. Try again shortly.");
+        }
+        log("search failed: " + text);
+        throw httpError(502, "spotify_error", "Spotify search failed.");
+      }
+      return send(res, 200, { ok: true, query, limit, tracks });
+    }
+
+    if (path === "/api/queue/add") {
+      if (method !== "POST") {
+        res.setHeader("Allow", "POST");
+        throw httpError(405, "method_not_allowed", method + " is not allowed here.");
+      }
+      const body = requireObject(await readBody(req));
+      rejectUnknown(body, ["uri", "url"]);
+      const raw = body.uri ?? body.url;
+      if (typeof raw !== "string" || !raw.trim()) throw httpError(400, "invalid_uri", "Send uri as a Spotify track URI or open.spotify.com track link.");
+      const uri = normalizeTrackUri(raw);
+      if (!uri) throw httpError(400, "invalid_uri", "Only Spotify tracks can be queued (spotify:track:<id> or https://open.spotify.com/track/<id>).");
+      soloistReady();
+      const before = deps.soloist.state;
+      const wasIdle = !before.item || before.status === "idle" || !before.isActive;
+      try {
+        await deps.soloist.send({ command: "add_to_queue", uri });
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        if (/429|rate.?limit/i.test(text)) throw httpError(429, "rate_limited", "Spotify is rate limiting commands. Try again shortly.");
+        log("queue add failed: " + text);
+        throw httpError(502, "soloist_error", "Spotify did not accept that track.");
+      }
+      log("track added to the queue from the web API");
+      await refreshQueue(true);
+      const state = buildState(deps);
+      notify();
+      return send(res, 200, {
+        ok: true,
+        uri,
+        // Nothing was loaded, so the track waits in the queue until playback starts.
+        queuedWhileIdle: wasIdle,
+        queue: state.queue,
+        state,
+      });
+    }
+
     if (path === "/api/queue" && method === "GET") {
       const state = buildState(deps);
       return send(res, 200, { updatedAtMs: state.updatedAtMs, track: state.track, queue: state.queue });
@@ -594,7 +684,7 @@ export function createWebApi(deps: WebApiDeps, token: string): WebApiServer {
       return send(res, 200, { ok: true, action, state: buildState(deps) });
     }
 
-    const known = ["/api/state", "/api/now-playing", "/api/queue", "/api/audio", "/api/events"].includes(path) ||
+    const known = ["/api/state", "/api/now-playing", "/api/queue", "/api/audio", "/api/events", "/api/search", "/api/queue/add"].includes(path) ||
       path.startsWith("/api/playback/");
     if (known) {
       res.setHeader("Allow", path.startsWith("/api/playback/") ? "POST" : path === "/api/audio" ? "GET, PUT, PATCH, POST" : "GET");

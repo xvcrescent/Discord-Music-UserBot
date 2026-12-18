@@ -1238,6 +1238,7 @@ const webApi = startWebApi({
     voicePresence: () => player.currentPresence(),
     voiceMediaOpen: () => voiceMediaOpen(),
     artwork: new ArtworkLookup(),
+    search: spotify,
     startedAtMs: processStartedAtMs,
     log: (line) => console.log(`[web-api] ${line}`),
   },

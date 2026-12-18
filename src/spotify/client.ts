@@ -62,6 +62,32 @@ export class SpotifyMetadata {
     return first ? toSpotifyTrack(first, null) : null;
   }
 
+  /** Track search for the web player. Throws SpotifyApiError carrying the HTTP status. */
+  async searchTracks(query: string, limit: number): Promise<SpotifySearchTrack[]> {
+    const params = new URLSearchParams({
+      q: query,
+      type: "track",
+      limit: String(limit),
+      market: this.market,
+    });
+    let body: Record<string, unknown>;
+    try {
+      body = await this.getJson("/v1/search?" + params.toString());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const status = Number(message.match(/failed \((\d{3})\)/)?.[1] ?? 0);
+      throw new SpotifyApiError(status, message);
+    }
+    const items = isRecord(body.tracks) && Array.isArray(body.tracks.items) ? body.tracks.items : [];
+    const out: SpotifySearchTrack[] = [];
+    for (const raw of items) {
+      if (!isRecord(raw)) continue;
+      const track = toSearchTrack(raw);
+      if (track) out.push(track);
+    }
+    return out;
+  }
+
   async resolve(target: SpotifyTarget): Promise<{ tracks: SpotifyTrack[]; truncated: boolean }> {
     if (target.kind === "track") {
       const body = await this.getJson(`/v1/tracks/${encodeURIComponent(target.id)}?market=${this.market}`);
@@ -254,4 +280,64 @@ async function spotifyError(response: Response): Promise<string> {
     detail = "";
   }
   return `Spotify request failed (${response.status})${detail}`;
+}
+
+export class SpotifyApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SpotifyApiError";
+  }
+}
+
+export interface SpotifySearchTrack {
+  id: string;
+  uri: string;
+  url: string | null;
+  title: string;
+  artists: string[];
+  album: string | null;
+  albumUri: string | null;
+  durationMs: number | null;
+  artworkUrl: string | null;
+  artwork: { url: string; width: number | null; height: number | null } | null;
+  explicit: boolean;
+}
+
+function toSearchTrack(raw: Record<string, unknown>): SpotifySearchTrack | null {
+  if (typeof raw.type === "string" && raw.type !== "track") return null;
+  const uri = trackUri(raw);
+  const title = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!uri || !title) return null;
+  const id = uri.slice("spotify:track:".length);
+  const album = isRecord(raw.album) ? raw.album : null;
+  let artwork: SpotifySearchTrack["artwork"] = null;
+  if (album && Array.isArray(album.images)) {
+    const images = album.images.filter(isRecord).filter((img) => typeof img.url === "string" && img.url);
+    // Prefer a medium image (~300px), else the first one.
+    const pick =
+      images.find((img) => typeof img.width === "number" && img.width >= 200 && img.width <= 400) ?? images[0];
+    if (pick) {
+      artwork = {
+        url: pick.url as string,
+        width: typeof pick.width === "number" ? pick.width : null,
+        height: typeof pick.height === "number" ? pick.height : null,
+      };
+    }
+  }
+  return {
+    id,
+    uri,
+    url: "https://open.spotify.com/track/" + id,
+    title,
+    artists: artistNames(raw.artists),
+    album: album && typeof album.name === "string" ? album.name : null,
+    albumUri: album && typeof album.uri === "string" ? album.uri : null,
+    durationMs: typeof raw.duration_ms === "number" ? raw.duration_ms : null,
+    artworkUrl: artwork?.url ?? null,
+    artwork,
+    explicit: raw.explicit === true,
+  };
 }
