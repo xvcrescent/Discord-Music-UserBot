@@ -1,6 +1,7 @@
 import "./logging/apiLogSetup.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { ArtworkLookup, startWebApi } from "./web/webApi.js";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { config as loadDotenv } from "dotenv";
@@ -1227,3 +1228,18 @@ function shutdownForRestart(signal: string): void {
 process.on("SIGTERM", () => shutdownForRestart("SIGTERM"));
 process.on("SIGINT", () => shutdownForRestart("SIGINT"));
 
+// Local web API for xbl.cx/music: 127.0.0.1 only, Bearer token from WEB_API_TOKEN or data/.web-api-token.
+const webApi = startWebApi({
+  env: process.env,
+  tokenFile: path.join(rootDir, "data", ".web-api-token"),
+  deps: {
+    soloist,
+    equalizer,
+    voicePresence: () => player.currentPresence(),
+    voiceMediaOpen: () => voiceMediaOpen(),
+    artwork: new ArtworkLookup(),
+    startedAtMs: processStartedAtMs,
+    log: (line) => console.log(`[web-api] ${line}`),
+  },
+});
+soloist.on("state", () => webApi?.notify());
