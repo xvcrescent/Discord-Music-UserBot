@@ -243,21 +243,21 @@ describe("web API audio controls", () => {
     const res = await call(h, "PUT", "/api/audio", { volume: 42, bassDb: 3.26, trebleDb: -4 });
     expect(res.status).toBe(200);
     expect(((await res.json()) as any).audio).toMatchObject({ volume: 42, bassDb: 3.3, trebleDb: -4 });
-    expect(JSON.parse(readFileSync(h.eqFile, "utf8"))).toEqual({ bassDb: 3.3, trebleDb: -4, volume: 42 });
+    expect(JSON.parse(readFileSync(h.eqFile, "utf8"))).toMatchObject({ bassDb: 3.3, trebleDb: -4, volume: 42 });
   });
 
   it("changes only the fields sent (PATCH and POST too)", async () => {
     const h = await harness();
     await call(h, "PATCH", "/api/audio", { volume: 7 });
-    expect(h.eq.snapshot()).toEqual({ bassDb: 10, trebleDb: -10, volume: 7 });
+    expect(h.eq.snapshot()).toMatchObject({ bassDb: 10, trebleDb: -10, volume: 7 });
     await call(h, "POST", "/api/audio", { trebleDb: 0 });
-    expect(h.eq.snapshot()).toEqual({ bassDb: 10, trebleDb: 0, volume: 7 });
+    expect(h.eq.snapshot()).toMatchObject({ bassDb: 10, trebleDb: 0, volume: 7 });
   });
 
   it("clamps out-of-range values and rounds volume to whole percent", async () => {
     const h = await harness();
     await call(h, "PUT", "/api/audio", { volume: 250, bassDb: 99, trebleDb: -99 });
-    expect(h.eq.snapshot()).toEqual({ bassDb: 10, trebleDb: -10, volume: 100 });
+    expect(h.eq.snapshot()).toMatchObject({ bassDb: 10, trebleDb: -10, volume: 100 });
     await call(h, "PUT", "/api/audio", { volume: -5.4 });
     expect(h.eq.snapshot().volume).toBe(0);
     await call(h, "PUT", "/api/audio", { volume: 33.6 });
@@ -276,7 +276,7 @@ describe("web API audio controls", () => {
     const res = await call(h, "PUT", "/api/audio", body);
     expect(res.status).toBe(400);
     expect(((await res.json()) as any).ok).toBe(false);
-    expect(h.eq.snapshot()).toEqual({ bassDb: 10, trebleDb: -10, volume: 5 });
+    expect(h.eq.snapshot()).toMatchObject({ bassDb: 10, trebleDb: -10, volume: 5 });
   });
 
   it("rejects malformed JSON and non-JSON content types", async () => {

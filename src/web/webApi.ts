@@ -6,6 +6,13 @@ import {
   EQ_MIN_DB,
   VOLUME_MAX,
   VOLUME_MIN,
+  BAND_COUNT,
+  BAND_FREQUENCIES,
+  BAND_MAX_DB,
+  BAND_MIN_DB,
+  PREAMP_MAX_DB,
+  PREAMP_MIN_DB,
+  type EqPatch,
   type EqSettings,
 } from "../audio/equalizer.js";
 import { repeatCommands, type RepeatMode, type SoloistCommand, type SoloistState } from "../soloist/protocol.js";
@@ -25,6 +32,7 @@ export interface WebApiDeps {
     send(command: SoloistCommand): Promise<unknown>;
   };
   equalizer: {
+    update?(patch: EqPatch): EqSettings;
     snapshot(): EqSettings;
     setBass(db: number): EqSettings;
     setTreble(db: number): EqSettings;
@@ -272,12 +280,47 @@ function audioJson(settings: EqSettings) {
     volume: settings.volume,
     bassDb: settings.bassDb,
     trebleDb: settings.trebleDb,
+    eqEnabled: settings.eqEnabled ?? true,
+    preampDb: settings.preampDb ?? 0,
+    bands: settings.bands ? [...settings.bands] : Array<number>(BAND_COUNT).fill(0),
+    bandFrequencies: [...BAND_FREQUENCIES],
+    limiterEnabled: settings.limiterEnabled ?? false,
     ranges: {
       volume: { min: VOLUME_MIN, max: VOLUME_MAX, step: 1, unit: "%" },
       bassDb: { min: EQ_MIN_DB, max: EQ_MAX_DB, step: 0.1, unit: "dB" },
       trebleDb: { min: EQ_MIN_DB, max: EQ_MAX_DB, step: 0.1, unit: "dB" },
+      preampDb: { min: PREAMP_MIN_DB, max: PREAMP_MAX_DB, step: 0.1, unit: "dB" },
+      bands: { min: BAND_MIN_DB, max: BAND_MAX_DB, step: 0.1, unit: "dB", count: BAND_COUNT },
     },
   };
+}
+
+const AUDIO_FIELDS = ["volume", "bassDb", "trebleDb", "eqEnabled", "preampDb", "bands", "limiterEnabled"];
+
+/**
+ * bands: an array of 10 numbers, or an object keyed by frequency ({"31": 2, "62": -1});
+ * object keys left out keep their current value.
+ */
+function parseBands(value: unknown, current: number[]): number[] {
+  const check = (v: unknown, label: string) => numberField(v, label);
+  if (Array.isArray(value)) {
+    if (value.length !== BAND_COUNT) {
+      throw httpError(400, "invalid_value", `bands must have exactly ${BAND_COUNT} numbers.`);
+    }
+    return value.map((v, i) => check(v, `bands[${i}]`));
+  }
+  if (typeof value === "object" && value !== null) {
+    const next = [...current];
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      const index = (BAND_FREQUENCIES as readonly number[]).indexOf(Number(key));
+      if (index < 0 || String(Number(key)) !== key) {
+        throw httpError(400, "invalid_value", `Unknown band "${key}". Use ${BAND_FREQUENCIES.join(", ")}.`);
+      }
+      next[index] = check(v, `bands["${key}"]`);
+    }
+    return next;
+  }
+  throw httpError(400, "invalid_value", "bands must be an array of 10 numbers or an object keyed by frequency.");
 }
 
 // ---------------------------------------------------------------- validation
@@ -462,18 +505,29 @@ export function createWebApi(deps: WebApiDeps, token: string): WebApiServer {
 
     if (path === "/api/audio" && (method === "PUT" || method === "PATCH" || method === "POST")) {
       const body = requireObject(await readBody(req));
-      rejectUnknown(body, ["volume", "bassDb", "trebleDb"]);
-      if (body.volume === undefined && body.bassDb === undefined && body.trebleDb === undefined) {
-        throw httpError(400, "invalid_body", "Send at least one of volume, bassDb, trebleDb.");
+      rejectUnknown(body, AUDIO_FIELDS);
+      if (!AUDIO_FIELDS.some((field) => body[field] !== undefined)) {
+        throw httpError(400, "invalid_body", `Send at least one of ${AUDIO_FIELDS.join(", ")}.`);
       }
       const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
       // Validate everything before changing anything.
-      const volume = body.volume === undefined ? undefined : clamp(numberField(body.volume, "volume"), VOLUME_MIN, VOLUME_MAX);
-      const bass = body.bassDb === undefined ? undefined : clamp(numberField(body.bassDb, "bassDb"), EQ_MIN_DB, EQ_MAX_DB);
-      const treble = body.trebleDb === undefined ? undefined : clamp(numberField(body.trebleDb, "trebleDb"), EQ_MIN_DB, EQ_MAX_DB);
-      if (bass !== undefined) deps.equalizer.setBass(bass);
-      if (treble !== undefined) deps.equalizer.setTreble(treble);
-      if (volume !== undefined) deps.equalizer.setVolume(volume);
+      const patch: EqPatch = {};
+      if (body.volume !== undefined) patch.volume = clamp(numberField(body.volume, "volume"), VOLUME_MIN, VOLUME_MAX);
+      if (body.bassDb !== undefined) patch.bassDb = clamp(numberField(body.bassDb, "bassDb"), EQ_MIN_DB, EQ_MAX_DB);
+      if (body.trebleDb !== undefined) patch.trebleDb = clamp(numberField(body.trebleDb, "trebleDb"), EQ_MIN_DB, EQ_MAX_DB);
+      if (body.preampDb !== undefined) patch.preampDb = clamp(numberField(body.preampDb, "preampDb"), PREAMP_MIN_DB, PREAMP_MAX_DB);
+      if (body.eqEnabled !== undefined) patch.eqEnabled = boolField(body.eqEnabled, "eqEnabled");
+      if (body.limiterEnabled !== undefined) patch.limiterEnabled = boolField(body.limiterEnabled, "limiterEnabled");
+      if (body.bands !== undefined) {
+        patch.bands = parseBands(body.bands, deps.equalizer.snapshot().bands ?? []).map((db) => clamp(db, BAND_MIN_DB, BAND_MAX_DB));
+      }
+      if (deps.equalizer.update) {
+        deps.equalizer.update(patch);
+      } else {
+        if (patch.bassDb !== undefined) deps.equalizer.setBass(patch.bassDb);
+        if (patch.trebleDb !== undefined) deps.equalizer.setTreble(patch.trebleDb);
+        if (patch.volume !== undefined) deps.equalizer.setVolume(patch.volume);
+      }
       log(`audio updated from the web API: ${JSON.stringify(Object.keys(body))}`);
       notify();
       return send(res, 200, { ok: true, audio: audioJson(deps.equalizer.snapshot()) });
