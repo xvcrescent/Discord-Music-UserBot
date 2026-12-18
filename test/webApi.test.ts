@@ -36,6 +36,8 @@ const sampleState: SoloistState = {
 
 const noArtFetch = (async () => ({ ok: false, status: 404, json: async () => ({}) })) as unknown as typeof fetch;
 
+const queueAsks = { count: 0 };
+
 interface Harness {
   base: string;
   api: WebApiServer;
@@ -63,6 +65,10 @@ async function harness(options: { eq?: { bassDb: number; trebleDb: number; volum
         return h.state;
       },
       send: async (command) => {
+        if (command.command === "get_queue") {
+          queueAsks.count += 1;
+          return { type: "queue_changed", upcoming: h.state.upcoming };
+        }
         if (options.failWith) throw new Error(options.failWith);
         sent.push(command);
         return {};
@@ -386,6 +392,18 @@ describe("web API playback controls", () => {
     expect((await call(failing, "POST", "/api/playback/next", {})).status).toBe(502);
     const limited = await harness({ failWith: "HTTP 429 rate limited" });
     expect((await call(limited, "POST", "/api/playback/next", {})).status).toBe(429);
+  });
+});
+
+describe("web API queue refresh", () => {
+  it("asks Soloist for the queue on state reads, at most once every 3 seconds", async () => {
+    const h = await harness();
+    queueAsks.count = 0;
+    expect((await call(h, "GET", "/api/state")).status).toBe(200);
+    await call(h, "GET", "/api/queue");
+    await call(h, "GET", "/api/now-playing");
+    expect(queueAsks.count).toBe(1);
+    expect(h.sent).toEqual([]);
   });
 });
 

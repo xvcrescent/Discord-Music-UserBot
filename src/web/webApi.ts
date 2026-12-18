@@ -385,6 +385,25 @@ export function createWebApi(deps: WebApiDeps, token: string): WebApiServer {
     }
   };
 
+  // Soloist only sends the queue when asked (or when it changes), so read it on demand, at most every few seconds.
+  let queueFetchedAt = 0;
+  let queueFetch: Promise<void> | null = null;
+  const refreshQueue = async () => {
+    if (!deps.soloist.isConnected() || !deps.soloist.state.loggedIn) return;
+    if (now() - queueFetchedAt < 3_000) return;
+    if (!queueFetch) {
+      queueFetchedAt = now();
+      queueFetch = deps.soloist
+        .send({ command: "get_queue", limit: QUEUE_LIMIT })
+        .then(() => undefined)
+        .catch(() => undefined)
+        .finally(() => {
+          queueFetch = null;
+        });
+    }
+    await queueFetch;
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -408,6 +427,9 @@ export function createWebApi(deps: WebApiDeps, token: string): WebApiServer {
       throw httpError(401, "unauthorized", "Send Authorization: Bearer <token>.");
     }
 
+    if ((path === "/api/state" || path === "/api/now-playing" || path === "/api/queue" || path === "/api/events") && method === "GET") {
+      await refreshQueue();
+    }
     if ((path === "/api/state" || path === "/api/now-playing") && method === "GET") {
       return send(res, 200, buildState(deps));
     }
