@@ -142,12 +142,12 @@ describe("GET /api/search", () => {
     expect(h.calls).toEqual([{ q: "daft punk", limit: 10 }]);
   });
 
-  it("clamps limit to 1..20", async () => {
+  it("clamps limit to 1..10", async () => {
     const h = await start();
     expect(((await (await h.call("GET", "/api/search?q=x&limit=3")).json()) as any).limit).toBe(3);
-    expect(((await (await h.call("GET", "/api/search?q=x&limit=500")).json()) as any).limit).toBe(20);
+    expect(((await (await h.call("GET", "/api/search?q=x&limit=500")).json()) as any).limit).toBe(10);
     expect(((await (await h.call("GET", "/api/search?q=x&limit=0")).json()) as any).limit).toBe(1);
-    expect(h.calls.map((c) => c.limit)).toEqual([3, 20, 1]);
+    expect(h.calls.map((c) => c.limit)).toEqual([3, 10, 1]);
   });
 
   it.each(["", "?q=", "?q=%20%20", "?limit=3"])("rejects a missing or empty q (%s)", async (qs) => {

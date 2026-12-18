@@ -27,7 +27,7 @@ const SSE_HEARTBEAT_MS = 15_000;
 const SSE_DEBOUNCE_MS = 150;
 const MAX_QUERY_LENGTH = 200;
 const SEARCH_DEFAULT_LIMIT = 10;
-const SEARCH_MAX_LIMIT = 20;
+const SEARCH_MAX_LIMIT = 10; // Spotify rejects search limits above 10 for this app ("Invalid limit")
 
 /** spotify:track:<id> or an open.spotify.com/track/<id> link (intl-xx prefix and query ok) -> spotify:track:<id>. */
 export function normalizeTrackUri(raw: string): string | null {
